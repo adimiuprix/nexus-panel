@@ -716,6 +716,28 @@ async function startServer(): Promise<void> {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
+  /* --- Block Direct HTTP Access to Database, Schema & Server Files --- */
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const p = req.path.toLowerCase();
+    if (
+      p.startsWith('/db/') ||
+      p.startsWith('/server/') ||
+      p.endsWith('.sqlite') ||
+      p.endsWith('.sqlite3') ||
+      p.endsWith('.sqlite-journal') ||
+      p.endsWith('.sqlite-wal') ||
+      p.endsWith('.sqlite-shm') ||
+      p.endsWith('.db') ||
+      p.endsWith('.db-wal') ||
+      p.endsWith('.db-shm') ||
+      p.endsWith('.sql')
+    ) {
+      res.status(404).end();
+      return;
+    }
+    next();
+  });
+
   /* --- Frontend Serving (Vite Dev Middleware vs Production Dist) --- */
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');

@@ -51,12 +51,30 @@ import type {
 
 const DB_PATH = process.env.NEXUS_DB_PATH
   ? path.resolve(process.env.NEXUS_DB_PATH)
-  : path.resolve(process.cwd(), 'nexus-panel.db');
+  : path.resolve(process.cwd(), 'db', 'nexus-panel.sqlite');
 
+const LEGACY_DB_PATH = path.resolve(process.cwd(), 'nexus-panel.db');
 const SCHEMA_PATH = path.resolve(process.cwd(), 'db', 'schema.sql');
 
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+
+if (!process.env.NEXUS_DB_PATH && !fs.existsSync(DB_PATH) && fs.existsSync(LEGACY_DB_PATH)) {
+  const legacyDb = new DatabaseSync(LEGACY_DB_PATH);
+  try {
+    legacyDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    legacyDb.exec('PRAGMA journal_mode = DELETE;');
+  } finally {
+    legacyDb.close();
+  }
+  fs.renameSync(LEGACY_DB_PATH, DB_PATH);
+  fs.rmSync(`${LEGACY_DB_PATH}-wal`, { force: true });
+  fs.rmSync(`${LEGACY_DB_PATH}-shm`, { force: true });
+}
+
 export const db = new DatabaseSync(DB_PATH);
-db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA journal_mode = DELETE;');
+db.exec('PRAGMA synchronous = NORMAL;');
+db.exec('PRAGMA busy_timeout = 5000;');
 db.exec('PRAGMA foreign_keys = ON;');
 
 const schemaSql = fs.readFileSync(SCHEMA_PATH, 'utf8');

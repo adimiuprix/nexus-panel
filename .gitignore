@@ -9,3 +9,6 @@ coverage/
 *.db
 *.db-wal
 *.db-shm
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
