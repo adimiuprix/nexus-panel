@@ -32,6 +32,7 @@ import {
   issueSslApi,
   logoutApi,
   phpActionApi,
+  refreshSessionApi,
   removeFirewallRuleApi,
   removeServerApi,
   renewSslApi,
@@ -53,6 +54,7 @@ import {
   type AuthStatusResponse,
 } from '../api/nexusApi';
 import { TELEMETRY_RANGES } from '../components/TelemetryChart';
+import { clearSavedPanelRoute } from '../routes/navConfig';
 import type {
   AlertRuleThresholds,
   AppStatePayload,
@@ -152,7 +154,7 @@ interface NexusContextValue {
   toasts: ToastMessage[];
   pushToast: (text: string, tone?: 'ok' | 'err') => void;
   fetchState: () => Promise<void>;
-  refreshAuthStatus: () => Promise<void>;
+  refreshAuthStatus: (restoreSession?: boolean) => Promise<void>;
   setAuthenticatedUser: (user: UserAccount, token: string) => Promise<void>;
   handleLogout: () => Promise<void>;
   handleAddServer: (payload: {
@@ -326,33 +328,6 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     }, 3600);
   }, []);
 
-  const refreshAuthStatus = useCallback(async () => {
-    setAuthLoading(true);
-    try {
-      const data = await fetchAuthStatus();
-      if (!data.error) {
-        setAuthStatus({
-          setupRequired: Boolean(data.setupRequired),
-          envPasscodeConfigured: Boolean(data.envPasscodeConfigured),
-          defaultEmail: data.defaultEmail || 'admin@nexuspanel.io',
-        });
-      }
-    } finally {
-      setAuthLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    setUnauthorizedHandler(() => {
-      setState(EMPTY_STATE);
-      setTelemetrySeries([]);
-    });
-    void refreshAuthStatus();
-    return () => {
-      setUnauthorizedHandler(null);
-    };
-  }, [refreshAuthStatus]);
-
   const selectedServerIdRef = useRef(selectedServerId);
   selectedServerIdRef.current = selectedServerId;
 
@@ -377,6 +352,44 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       setStateLoading(false);
     }
   }, [pushToast]);
+
+  const refreshAuthStatus = useCallback(
+    async (restoreSession = false) => {
+      setAuthLoading(true);
+      try {
+        const data = await fetchAuthStatus();
+        if (!data.error) {
+          setAuthStatus({
+            setupRequired: Boolean(data.setupRequired),
+            envPasscodeConfigured: Boolean(data.envPasscodeConfigured),
+            defaultEmail: data.defaultEmail || 'admin@nexuspanel.io',
+          });
+          if (restoreSession && !data.setupRequired) {
+            const refreshed = await refreshSessionApi();
+            if (refreshed?.user && refreshed.token) {
+              setAuthToken(refreshed.token);
+              setState((prev) => ({ ...prev, currentUser: refreshed.user }));
+              await fetchState();
+            }
+          }
+        }
+      } finally {
+        setAuthLoading(false);
+      }
+    },
+    [fetchState],
+  );
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setState(EMPTY_STATE);
+      setTelemetrySeries([]);
+    });
+    void refreshAuthStatus(true);
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [refreshAuthStatus]);
 
   const fetchTelemetry = useCallback(async (srvId: string, timeRange: TimeRange) => {
     const data = await fetchTelemetryApi(srvId, timeRange);
@@ -424,10 +437,11 @@ export function NexusProvider({ children }: { children: ReactNode }) {
 
   const handleLogout = useCallback(async () => {
     await logoutApi();
+    clearSavedPanelRoute();
     setAuthToken(null);
     setState(EMPTY_STATE);
     setTelemetrySeries([]);
-    await refreshAuthStatus();
+    await refreshAuthStatus(false);
   }, [refreshAuthStatus]);
 
   const handleAddServer = useCallback(

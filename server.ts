@@ -32,6 +32,7 @@ import {
   logoutSession,
   mutateFiles,
   phpAction,
+  refreshAccessSession,
   removeFirewallRule,
   removeServer,
   renewSsl,
@@ -71,6 +72,65 @@ function extractBearerToken(req: Request): string | undefined {
   if (!header || !header.startsWith('Bearer ')) return undefined;
   const token = header.slice('Bearer '.length).trim();
   return token || undefined;
+}
+
+const REFRESH_COOKIE_NAME = 'nexus_refresh';
+const REFRESH_COOKIE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const rawVal = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(rawVal);
+    } catch {
+      out[key] = rawVal;
+    }
+  }
+  return out;
+}
+
+function setRefreshCookie(res: Response, refreshToken: string): void {
+  const value = `${REFRESH_COOKIE_NAME}=${encodeURIComponent(refreshToken)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/api/auth; Max-Age=${REFRESH_COOKIE_MAX_AGE_SECONDS}`;
+  res.setHeader('Set-Cookie', value);
+}
+
+function clearRefreshCookie(res: Response): void {
+  const value = `${REFRESH_COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/api/auth; Max-Age=0`;
+  res.setHeader('Set-Cookie', value);
+}
+
+function verifyCsrfForCookieRoute(req: Request, res: Response): boolean {
+  const requestedWith = req.headers['x-requested-with'];
+  if (requestedWith !== 'XMLHttpRequest') {
+    res.status(403).json({ error: 'Missing required CSRF verification header.' });
+    return false;
+  }
+
+  const origin = req.headers.origin;
+  if (typeof origin === 'string' && origin.trim()) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      const rawTargetHost =
+        (typeof req.headers['x-forwarded-host'] === 'string' && req.headers['x-forwarded-host']) ||
+        req.headers.host ||
+        '';
+      const expectedHost = rawTargetHost.split(',')[0].trim().toLowerCase();
+      if (!expectedHost || originHost !== expectedHost) {
+        res.status(403).json({ error: 'Origin mismatch rejected.' });
+        return false;
+      }
+    } catch {
+      res.status(403).json({ error: 'Invalid Origin header.' });
+      return false;
+    }
+  }
+  return true;
 }
 
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
@@ -126,11 +186,12 @@ async function startServer(): Promise<void> {
       twoFactorCode: body.twoFactorCode,
       ipAddress: getClientIp(req),
     });
-    if (result.error || !result.user || !result.token) {
+    if (result.error || !result.user || !result.accessToken || !result.refreshToken) {
       res.status(400).json({ error: result.error || 'Setup failed.' });
       return;
     }
-    res.json({ user: result.user, token: result.token });
+    setRefreshCookie(res, result.refreshToken);
+    res.json({ user: result.user, token: result.accessToken });
   });
 
   app.post('/api/auth/login', (req: Request, res: Response) => {
@@ -141,16 +202,35 @@ async function startServer(): Promise<void> {
       twoFactorCode: body.twoFactorCode,
       ipAddress: getClientIp(req),
     });
-    if (result.error || !result.user || !result.token) {
+    if (result.error || !result.user || !result.accessToken || !result.refreshToken) {
       res.status(401).json({ error: result.error || 'Authentication failed.' });
       return;
     }
-    res.json({ user: result.user, token: result.token });
+    setRefreshCookie(res, result.refreshToken);
+    res.json({ user: result.user, token: result.accessToken });
+  });
+
+  app.post('/api/auth/refresh', (req: Request, res: Response) => {
+    if (!verifyCsrfForCookieRoute(req, res)) return;
+    const cookies = parseCookies(req.headers.cookie);
+    const result = refreshAccessSession(cookies[REFRESH_COOKIE_NAME], getClientIp(req));
+    if (result.error || !result.user || !result.accessToken || !result.refreshToken) {
+      clearRefreshCookie(res);
+      res.status(401).json({ error: result.error || 'Session refresh failed.' });
+      return;
+    }
+    setRefreshCookie(res, result.refreshToken);
+    res.json({ user: result.user, token: result.accessToken });
   });
 
   /* --- Authenticated Auth Management --- */
-  app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    logoutSession(req.authToken!, req.user!, getClientIp(req));
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    if (!verifyCsrfForCookieRoute(req, res)) return;
+    const cookies = parseCookies(req.headers.cookie);
+    const bearer = extractBearerToken(req);
+    const actor = authenticateBearerToken(bearer);
+    logoutSession(cookies[REFRESH_COOKIE_NAME], actor, getClientIp(req));
+    clearRefreshCookie(res);
     res.json({ ok: true });
   });
 

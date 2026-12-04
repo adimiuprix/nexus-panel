@@ -5,9 +5,17 @@ import { FaIcon } from '../components/FaIcon';
 import { Sidebar } from '../components/Sidebar';
 import { TopBar } from '../components/TopBar';
 import { useNexus } from '../context/NexusContext';
-import { EXTRA_SECTION_META, getNavGroups, getSectionPath } from '../routes/navConfig';
+import {
+  EXTRA_SECTION_META,
+  getNavGroups,
+  getSavedPanelRoute,
+  getSectionPath,
+  savePanelRoute,
+} from '../routes/navConfig';
 import type { NavSectionId } from '../types/nexus';
 import { parseRouteFromPath, resolvePhpBySlug } from '../utils/nexusRules';
+
+let didInitialRouteRestore = false;
 
 export function PanelLayout() {
   const {
@@ -106,6 +114,23 @@ export function PanelLayout() {
     navigate('/login', { replace: true });
   }, [handleLogout, navigate]);
 
+  const savedPanelRoute = useMemo(() => getSavedPanelRoute(), []);
+  const shouldRestoreFromRoot =
+    !authLoading &&
+    Boolean(state.currentUser) &&
+    !didInitialRouteRestore &&
+    location.pathname === '/' &&
+    savedPanelRoute !== null &&
+    savedPanelRoute !== '/';
+
+  useEffect(() => {
+    if (authLoading || !state.currentUser || shouldRestoreFromRoot) return;
+    didInitialRouteRestore = true;
+    if (location.pathname === '/' || parsedRoute.section !== null) {
+      savePanelRoute(location.pathname);
+    }
+  }, [authLoading, state.currentUser, shouldRestoreFromRoot, location.pathname, parsedRoute.section]);
+
   if (authLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F7F6F3] dark:bg-[#0C0C0D] text-xs text-stone-500 dark:text-[#8E8D8A]">
@@ -115,7 +140,13 @@ export function PanelLayout() {
   }
 
   if (!state.currentUser) {
-    return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+    const returnTo =
+      location.pathname !== '/' ? location.pathname : savedPanelRoute || '/';
+    return <Navigate to="/login" state={{ from: returnTo }} replace />;
+  }
+
+  if (shouldRestoreFromRoot && savedPanelRoute) {
+    return <Navigate to={savedPanelRoute} replace />;
   }
 
   if (state.servers.length === 0 && stateLoading) {

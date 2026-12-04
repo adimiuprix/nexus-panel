@@ -22,6 +22,7 @@ import type {
 
 let authToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
+let refreshPromise: Promise<RefreshSessionResponse | null> | null = null;
 
 export function setAuthToken(token: string | null): void {
   authToken = token;
@@ -41,10 +42,56 @@ export interface AuthStatusResponse {
   defaultEmail: string;
 }
 
+export interface RefreshSessionResponse {
+  user: UserAccount;
+  token: string;
+}
+
+export async function refreshSessionApi(): Promise<RefreshSessionResponse | null> {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+  refreshPromise = (async () => {
+    try {
+      const res = await fetch('/api/auth/refresh', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+      });
+      if (!res.ok) {
+        authToken = null;
+        return null;
+      }
+      const data = (await res.json()) as { user?: UserAccount; token?: string };
+      if (!data.user || !data.token) {
+        authToken = null;
+        return null;
+      }
+      authToken = data.token;
+      return { user: data.user, token: data.token };
+    } catch {
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
 async function apiRequest<T>(
   url: string,
   options: RequestInit = {},
+  allowRefresh = true,
 ): Promise<T & { error?: string }> {
+  const isAuthEndpoint =
+    url.startsWith('/api/auth/login') ||
+    url.startsWith('/api/auth/setup') ||
+    url.startsWith('/api/auth/refresh') ||
+    url.startsWith('/api/auth/status') ||
+    url.startsWith('/api/auth/logout');
+
   const headers = new Headers(options.headers);
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -55,12 +102,21 @@ async function apiRequest<T>(
 
   const res = await fetch(url, {
     ...options,
+    credentials: 'same-origin',
     headers,
   });
 
-  if (res.status === 401 && unauthorizedHandler && !url.startsWith('/api/auth/login') && !url.startsWith('/api/auth/setup')) {
+  if (res.status === 401 && !isAuthEndpoint) {
+    if (allowRefresh) {
+      const refreshed = await refreshSessionApi();
+      if (refreshed?.token) {
+        return apiRequest<T>(url, options, false);
+      }
+    }
     authToken = null;
-    unauthorizedHandler();
+    if (unauthorizedHandler) {
+      unauthorizedHandler();
+    }
   }
 
   let data: (T & { error?: string }) | null = null;
@@ -108,7 +164,12 @@ export function loginApi(payload: {
 }
 
 export function logoutApi(): Promise<{ ok?: boolean; error?: string }> {
-  return apiRequest<{ ok?: boolean }>('/api/auth/logout', { method: 'POST' });
+  return apiRequest<{ ok?: boolean }>('/api/auth/logout', {
+    method: 'POST',
+    headers: {
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+  });
 }
 
 export function toggle2faApi(enabled: boolean): Promise<{ user?: UserAccount; error?: string }> {

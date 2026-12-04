@@ -1,5 +1,8 @@
 import type { NavGroup } from '../components/Sidebar';
 import type { NavSectionId } from '../types/nexus';
+import { parseRouteFromPath } from '../utils/nexusRules';
+
+const LAST_PANEL_ROUTE_KEY = 'nexus-last-route';
 
 export function getSectionPath(
   id: NavSectionId,
@@ -9,9 +12,46 @@ export function getSectionPath(
     return `/runtime/${runtimeSlug}`;
   }
   if (id === 'dashboard') {
-    return '/';
+    return '/dashboard';
   }
   return `/${id}`;
+}
+
+export function isRestorablePanelPath(pathname: string): boolean {
+  if (!pathname || !pathname.startsWith('/') || pathname === '/login') {
+    return false;
+  }
+  if (pathname === '/') return true;
+  return parseRouteFromPath(pathname).section !== null;
+}
+
+export function getSavedPanelRoute(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const saved = window.sessionStorage.getItem(LAST_PANEL_ROUTE_KEY);
+    if (!saved || !isRestorablePanelPath(saved)) return null;
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
+export function savePanelRoute(pathname: string): void {
+  if (typeof window === 'undefined' || !isRestorablePanelPath(pathname)) return;
+  try {
+    window.sessionStorage.setItem(LAST_PANEL_ROUTE_KEY, pathname);
+  } catch {
+    // Ignore storage quota or restricted iframe storage errors
+  }
+}
+
+export function clearSavedPanelRoute(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(LAST_PANEL_ROUTE_KEY);
+  } catch {
+    // Ignore restricted storage errors
+  }
 }
 
 export function getNavGroups(unreadAlerts: number): NavGroup[] {

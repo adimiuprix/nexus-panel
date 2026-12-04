@@ -262,7 +262,104 @@ function listDirEntriesDb(dirPath: string): FileEntry[] {
   return rows.map(mapFileRow);
 }
 
-/* --- Auth & Session Management --- */
+/* --- Auth, JWT & Refresh Token Management --- */
+const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
+const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
+const EPHEMERAL_JWT_SECRET = crypto.randomBytes(32);
+
+function getJwtSigningKey(): Buffer | string {
+  const envSecret = (process.env.NEXUS_JWT_SECRET ?? '').trim();
+  return envSecret || EPHEMERAL_JWT_SECRET;
+}
+
+interface AccessJwtPayload {
+  sub: string;
+  email: string;
+  role: UserRole;
+  typ: 'access';
+  jti: string;
+  iat: number;
+  exp: number;
+}
+
+function signAccessJwt(user: UserAccount): string {
+  const headerB64 = Buffer.from(
+    JSON.stringify({ alg: 'HS256', typ: 'JWT' }),
+    'utf8',
+  ).toString('base64url');
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload: AccessJwtPayload = {
+    sub: user.id,
+    email: user.email,
+    role: user.role,
+    typ: 'access',
+    jti: crypto.randomUUID(),
+    iat: nowSec,
+    exp: nowSec + ACCESS_TOKEN_TTL_SECONDS,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signingInput = `${headerB64}.${payloadB64}`;
+  const sigB64 = crypto
+    .createHmac('sha256', getJwtSigningKey())
+    .update(signingInput)
+    .digest('base64url');
+  return `${signingInput}.${sigB64}`;
+}
+
+function verifyAccessJwt(token: string): AccessJwtPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  if (!headerB64 || !payloadB64 || !sigB64) return null;
+
+  let header: { alg?: unknown; typ?: unknown } | null = null;
+  try {
+    header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8')) as {
+      alg?: unknown;
+      typ?: unknown;
+    };
+  } catch {
+    return null;
+  }
+  if (!header || header.alg !== 'HS256' || header.typ !== 'JWT') {
+    return null;
+  }
+
+  const expectedSig = crypto
+    .createHmac('sha256', getJwtSigningKey())
+    .update(`${headerB64}.${payloadB64}`)
+    .digest('base64url');
+
+  if (!timingSafeStringMatch(sigB64, expectedSig)) {
+    return null;
+  }
+
+  let payload: Partial<AccessJwtPayload> | null = null;
+  try {
+    payload = JSON.parse(
+      Buffer.from(payloadB64, 'base64url').toString('utf8'),
+    ) as Partial<AccessJwtPayload>;
+  } catch {
+    return null;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    !payload ||
+    typeof payload.sub !== 'string' ||
+    !payload.sub ||
+    payload.typ !== 'access' ||
+    typeof payload.exp !== 'number' ||
+    !Number.isFinite(payload.exp) ||
+    payload.exp <= nowSec
+  ) {
+    return null;
+  }
+
+  return payload as AccessJwtPayload;
+}
+
 export function getAuthStatus(): {
   setupRequired: boolean;
   envPasscodeConfigured: boolean;
@@ -283,11 +380,11 @@ export function getAuthStatus(): {
   };
 }
 
-function issueSessionForUser(userId: string, ipAddress: string): string {
+function issueRefreshSession(userId: string, ipAddress: string): string {
   const nowIso = new Date().toISOString();
   db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso);
-  const rawToken = `nxp_sess_${crypto.randomBytes(32).toString('hex')}`;
-  const expiresAt = new Date(Date.now() + 24 * 3600_000).toISOString();
+  const rawToken = `nxp_rt_${crypto.randomBytes(32).toString('hex')}`;
+  const expiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000).toISOString();
   db.prepare(`
     INSERT INTO sessions (token_hash, user_id, ip_address, expires_at, created_at)
     VALUES (?, ?, ?, ?, ?)
@@ -297,17 +394,11 @@ function issueSessionForUser(userId: string, ipAddress: string): string {
 
 export function authenticateBearerToken(rawToken: string | undefined): UserAccount | null {
   if (!rawToken || !rawToken.trim()) return null;
-  const tokenHash = digestToken(rawToken.trim());
-  const nowIso = new Date().toISOString();
+  const payload = verifyAccessJwt(rawToken.trim());
+  if (!payload) return null;
   const row = db
-    .prepare(`
-      SELECT u.*
-      FROM sessions s
-      INNER JOIN users u ON u.id = s.user_id
-      WHERE s.token_hash = ? AND s.expires_at > ? AND u.status = 'Active'
-      LIMIT 1
-    `)
-    .get(tokenHash, nowIso) as DbRow | undefined;
+    .prepare("SELECT * FROM users WHERE id = ? AND status = 'Active' LIMIT 1")
+    .get(payload.sub) as DbRow | undefined;
   return row ? mapUserRow(row) : null;
 }
 
@@ -316,7 +407,7 @@ export function setupInitialAdmin(payload: {
   password?: string;
   twoFactorCode?: string;
   ipAddress?: string;
-}): { user?: UserAccount; token?: string; error?: string } {
+}): { user?: UserAccount; accessToken?: string; refreshToken?: string; error?: string } {
   const cleanEmail = String(payload.email ?? '').trim().toLowerCase();
   const password = String(payload.password ?? '');
   const ip = payload.ipAddress ?? '127.0.0.1';
@@ -368,7 +459,8 @@ export function setupInitialAdmin(payload: {
       .prepare('SELECT * FROM users WHERE id = ?')
       .get(String(targetRow.id)) as DbRow;
     const user = mapUserRow(updatedRow);
-    const token = issueSessionForUser(user.id, ip);
+    const accessToken = signAccessJwt(user);
+    const refreshToken = issueRefreshSession(user.id, ip);
     appendAudit(
       user,
       'AUTH_INITIAL_SETUP',
@@ -379,7 +471,7 @@ export function setupInitialAdmin(payload: {
       ip,
     );
     db.exec('COMMIT;');
-    return { user, token };
+    return { user, accessToken, refreshToken };
   } catch (err) {
     db.exec('ROLLBACK;');
     throw err;
@@ -391,7 +483,7 @@ export function loginUser(payload: {
   password?: string;
   twoFactorCode?: string;
   ipAddress?: string;
-}): { user?: UserAccount; token?: string; error?: string } {
+}): { user?: UserAccount; accessToken?: string; refreshToken?: string; error?: string } {
   const email = String(payload.email ?? '').trim();
   const password = String(payload.password ?? '');
   const twoFactorCode = payload.twoFactorCode;
@@ -444,7 +536,8 @@ export function loginUser(payload: {
   db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(nowIso, user.id);
   user.lastLoginAt = nowIso;
 
-  const token = issueSessionForUser(user.id, ip);
+  const accessToken = signAccessJwt(user);
+  const refreshToken = issueRefreshSession(user.id, ip);
   appendAudit(
     user,
     'AUTH_LOGIN',
@@ -454,12 +547,85 @@ export function loginUser(payload: {
     'info',
     ip,
   );
-  return { user, token };
+  return { user, accessToken, refreshToken };
 }
 
-export function logoutSession(rawToken: string, actor: UserAccount, ipAddress: string): void {
-  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(digestToken(rawToken));
-  appendAudit(actor, 'AUTH_LOGOUT', actor.email, 'Signed out of NEXUS Panel session', 'srv-prod-01', 'info', ipAddress);
+export function refreshAccessSession(
+  rawRefreshToken: string | undefined,
+  ipAddress: string,
+): { user?: UserAccount; accessToken?: string; refreshToken?: string; error?: string } {
+  if (!rawRefreshToken || !rawRefreshToken.trim()) {
+    return { error: 'Refresh session missing.' };
+  }
+
+  const tokenHash = digestToken(rawRefreshToken.trim());
+  const nowIso = new Date().toISOString();
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso);
+    const row = db
+      .prepare(`
+        SELECT u.*
+        FROM sessions s
+        INNER JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = ? AND s.expires_at > ? AND u.status = 'Active'
+        LIMIT 1
+      `)
+      .get(tokenHash, nowIso) as DbRow | undefined;
+
+    if (!row) {
+      db.exec('ROLLBACK;');
+      return { error: 'Refresh session expired or invalid.' };
+    }
+
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    const user = mapUserRow(row);
+    const accessToken = signAccessJwt(user);
+    const refreshToken = issueRefreshSession(user.id, ipAddress);
+    db.exec('COMMIT;');
+    return { user, accessToken, refreshToken };
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
+export function logoutSession(
+  rawRefreshToken: string | undefined,
+  actor: UserAccount | null,
+  ipAddress: string,
+): void {
+  let resolvedActor = actor;
+  if (rawRefreshToken && rawRefreshToken.trim()) {
+    const tokenHash = digestToken(rawRefreshToken.trim());
+    if (!resolvedActor) {
+      const row = db
+        .prepare(`
+          SELECT u.*
+          FROM sessions s
+          INNER JOIN users u ON u.id = s.user_id
+          WHERE s.token_hash = ?
+          LIMIT 1
+        `)
+        .get(tokenHash) as DbRow | undefined;
+      if (row) {
+        resolvedActor = mapUserRow(row);
+      }
+    }
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+  }
+  if (resolvedActor) {
+    appendAudit(
+      resolvedActor,
+      'AUTH_LOGOUT',
+      resolvedActor.email,
+      'Signed out of NEXUS Panel session',
+      'srv-prod-01',
+      'info',
+      ipAddress,
+    );
+  }
 }
 
 export function toggle2fa(actor: UserAccount, enabled: boolean, ipAddress: string): UserAccount | null {
