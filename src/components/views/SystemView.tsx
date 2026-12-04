@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { execTerminalCommandStatic } from '../../data/staticControlPlane';
+import { execTerminalCommandApi } from '../../api/nexusApi';
 import type { CronJob, SystemService } from '../../types/nexus';
 import { ConfirmDangerModal } from '../ConfirmDangerModal';
 import {
@@ -92,7 +92,7 @@ export function SystemView({
     if (!cmd) return;
     setCmdInput('');
 
-    const data = execTerminalCommandStatic(serverId, cmd);
+    const data = await execTerminalCommandApi(serverId, cmd);
     const output = data.output || data.error || '';
 
     setSessions((prev) =>

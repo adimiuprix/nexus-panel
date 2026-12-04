@@ -3,7 +3,7 @@ import { LoginView } from '../components/LoginView';
 import { useNexus } from '../context/NexusContext';
 
 export default function LoginPage() {
-  const { state, setAuthenticatedUser } = useNexus();
+  const { state, authLoading, authStatus, setAuthenticatedUser } = useNexus();
   const navigate = useNavigate();
   const location = useLocation();
   const from =
@@ -15,8 +15,12 @@ export default function LoginPage() {
 
   return (
     <LoginView
-      onAuthenticated={(user) => {
-        setAuthenticatedUser(user);
+      authLoading={authLoading}
+      setupRequired={authStatus.setupRequired}
+      envPasscodeConfigured={authStatus.envPasscodeConfigured}
+      defaultEmail={authStatus.defaultEmail}
+      onAuthenticated={async (user, token) => {
+        await setAuthenticatedUser(user, token);
         navigate(from, { replace: true });
       }}
     />

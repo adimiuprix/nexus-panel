@@ -19,7 +19,7 @@ import type {
   UserAccount,
   Website,
 } from '../types/nexus';
-import { generateNginxVhostConfig } from '../utils/nexusRules';
+import { generateNginxVhostConfig } from '../utils/nexusRules.ts';
 
 export const ADMIN_AVATAR_URL = '/src/assets/images/avatar_admin_operator_1796173647369.jpg';
 

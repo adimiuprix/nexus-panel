@@ -8,47 +8,51 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { TELEMETRY_RANGES } from '../components/TelemetryChart';
 import {
-  ackAlertStatic,
-  addFirewallRuleStatic,
-  addServerStatic,
-  backupDatabaseStatic,
-  createBackupStatic,
-  createCronStatic,
-  createDatabaseStatic,
-  createDeploymentStatic,
-  createTokenStatic,
-  createWebsiteStatic,
-  deleteBackupStatic,
-  deleteCronStatic,
-  deleteDatabaseStatic,
-  deleteSslStatic,
-  deleteWebsiteStatic,
-  enrollServerStatic,
-  getStaticAppState,
-  getStaticTelemetry,
-  healthCheckServerStatic,
-  issueSslStatic,
-  logoutStatic,
-  phpActionStatic,
-  removeFirewallRuleStatic,
-  removeServerStatic,
-  renewSslStatic,
-  restoreBackupStatic,
-  revokeTokenStatic,
-  rollbackDeploymentStatic,
-  runtimeProcessActionStatic,
-  saveThresholdsStatic,
-  serviceActionStatic,
-  toggle2faStatic,
-  toggleCronStatic,
-  toggleFirewallStatic,
-  toggleServerConnectionStatic,
-  triggerDeployStatic,
-  unbanIpStatic,
-  updateWebsiteStatic,
-} from '../data/staticControlPlane';
+  ackAlertApi,
+  addFirewallRuleApi,
+  addServerApi,
+  backupDatabaseApi,
+  createBackupApi,
+  createCronApi,
+  createDatabaseApi,
+  createDeploymentApi,
+  createTokenApi,
+  createWebsiteApi,
+  deleteBackupApi,
+  deleteCronApi,
+  deleteDatabaseApi,
+  deleteSslApi,
+  deleteWebsiteApi,
+  enrollServerApi,
+  fetchAppStateApi,
+  fetchAuthStatus,
+  fetchTelemetryApi,
+  healthCheckServerApi,
+  issueSslApi,
+  logoutApi,
+  phpActionApi,
+  removeFirewallRuleApi,
+  removeServerApi,
+  renewSslApi,
+  restoreBackupApi,
+  revokeTokenApi,
+  rollbackDeploymentApi,
+  runtimeProcessActionApi,
+  saveThresholdsApi,
+  serviceActionApi,
+  setAuthToken,
+  setUnauthorizedHandler,
+  toggle2faApi,
+  toggleCronApi,
+  toggleFirewallApi,
+  toggleServerConnectionApi,
+  triggerDeployApi,
+  unbanIpApi,
+  updateWebsiteApi,
+  type AuthStatusResponse,
+} from '../api/nexusApi';
+import { TELEMETRY_RANGES } from '../components/TelemetryChart';
 import type {
   AlertRuleThresholds,
   AppStatePayload,
@@ -66,8 +70,76 @@ export interface ToastMessage {
   tone: 'ok' | 'err';
 }
 
+const EMPTY_STATE: AppStatePayload = {
+  currentUser: null,
+  servers: [],
+  websites: [],
+  phpVersions: [],
+  runtimeProcesses: [],
+  databases: [],
+  databaseUsers: [],
+  firewallRules: [],
+  firewallEnabled: {},
+  fail2banJails: [],
+  sslCertificates: [],
+  deployments: [],
+  services: [],
+  cronJobs: [],
+  backups: [],
+  alerts: [],
+  alertThresholds: {
+    cpuPercent: 90,
+    ramPercent: 90,
+    diskPercent: 85,
+    sslExpiryDays: 14,
+    emailEnabled: true,
+    telegramEnabled: true,
+    inAppEnabled: true,
+  },
+  users: [],
+  apiTokens: [],
+  auditLogs: [],
+};
+
+const FALLBACK_SERVER: ServerNode = {
+  id: 'srv-prod-01',
+  name: 'loading...',
+  hostname: 'localhost',
+  ipAddress: '127.0.0.1',
+  publicIp: '127.0.0.1',
+  os: 'Linux',
+  kernelVersion: '6.8.0',
+  architecture: 'x86_64',
+  cpuModel: 'vCPU',
+  cpuCores: 1,
+  ramTotalGb: 1,
+  ramUsedGb: 0,
+  swapTotalGb: 0,
+  swapUsedGb: 0,
+  diskTotalGb: 1,
+  diskUsedGb: 0,
+  cpuUsage: 0,
+  loadAverage: [0, 0, 0],
+  networkInMbps: 0,
+  networkOutMbps: 0,
+  uptimeSeconds: 0,
+  processCount: 0,
+  status: 'offline',
+  agentStatus: 'pending',
+  agentVersion: '1.6.0',
+  group: 'Default',
+  tags: [],
+  region: 'Unknown',
+  lastSeenAt: '',
+  partitions: [],
+  interfaces: [],
+};
+
 interface NexusContextValue {
   state: AppStatePayload;
+  authLoading: boolean;
+  authStatus: AuthStatusResponse;
+  stateLoading: boolean;
   selectedServerId: string;
   setSelectedServerId: (id: string) => void;
   selectedServer: ServerNode;
@@ -80,7 +152,8 @@ interface NexusContextValue {
   toasts: ToastMessage[];
   pushToast: (text: string, tone?: 'ok' | 'err') => void;
   fetchState: () => Promise<void>;
-  setAuthenticatedUser: (user: UserAccount) => void;
+  refreshAuthStatus: () => Promise<void>;
+  setAuthenticatedUser: (user: UserAccount, token: string) => Promise<void>;
   handleLogout: () => Promise<void>;
   handleAddServer: (payload: {
     name: string;
@@ -214,7 +287,15 @@ interface NexusContextValue {
 const NexusContext = createContext<NexusContextValue | null>(null);
 
 export function NexusProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<AppStatePayload>(() => getStaticAppState());
+  const [state, setState] = useState<AppStatePayload>(EMPTY_STATE);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [stateLoading, setStateLoading] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse>({
+    setupRequired: false,
+    envPasscodeConfigured: false,
+    defaultEmail: 'admin@nexuspanel.io',
+  });
+
   const [selectedServerId, setSelectedServerId] = useState<string>('srv-prod-01');
   const [range, setRange] = useState<TimeRange>(TELEMETRY_RANGES[0]);
   const [telemetrySeries, setTelemetrySeries] = useState<MetricSample[]>([]);
@@ -245,25 +326,67 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     }, 3600);
   }, []);
 
+  const refreshAuthStatus = useCallback(async () => {
+    setAuthLoading(true);
+    try {
+      const data = await fetchAuthStatus();
+      if (!data.error) {
+        setAuthStatus({
+          setupRequired: Boolean(data.setupRequired),
+          envPasscodeConfigured: Boolean(data.envPasscodeConfigured),
+          defaultEmail: data.defaultEmail || 'admin@nexuspanel.io',
+        });
+      }
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setState(EMPTY_STATE);
+      setTelemetrySeries([]);
+    });
+    void refreshAuthStatus();
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [refreshAuthStatus]);
+
   const selectedServerIdRef = useRef(selectedServerId);
   selectedServerIdRef.current = selectedServerId;
 
   const fetchState = useCallback(async () => {
-    const data = getStaticAppState();
-    setState(data);
-    if (data.servers.length > 0 && !data.servers.some((s) => s.id === selectedServerIdRef.current)) {
-      setSelectedServerId(data.servers[0].id);
+    setStateLoading(true);
+    try {
+      const data = await fetchAppStateApi();
+      if (data.error || !data.servers) {
+        if (data.error) {
+          pushToast(data.error, 'err');
+        }
+        return;
+      }
+      setState(data);
+      if (
+        data.servers.length > 0 &&
+        !data.servers.some((s) => s.id === selectedServerIdRef.current)
+      ) {
+        setSelectedServerId(data.servers[0].id);
+      }
+    } finally {
+      setStateLoading(false);
     }
-  }, []);
+  }, [pushToast]);
 
   const fetchTelemetry = useCallback(async (srvId: string, timeRange: TimeRange) => {
-    const data = getStaticTelemetry(srvId, timeRange);
+    const data = await fetchTelemetryApi(srvId, timeRange);
+    if (data.error) return;
     setTelemetrySeries(data.series ?? []);
     setState((prev) => {
       if (!data.server) return prev;
       return {
         ...prev,
-        servers: prev.servers.map((s) => (s.id === data.server.id ? data.server : s)),
+        servers: prev.servers.map((s) => (s.id === data.server!.id ? data.server! : s)),
       };
     });
   }, []);
@@ -272,9 +395,9 @@ export function NexusProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!currentUserId) return;
-    fetchTelemetry(selectedServerId, range);
+    void fetchTelemetry(selectedServerId, range);
     const timer = setInterval(() => {
-      fetchTelemetry(selectedServerId, range);
+      void fetchTelemetry(selectedServerId, range);
     }, 5000);
     return () => clearInterval(timer);
   }, [currentUserId, selectedServerId, range, fetchTelemetry]);
@@ -285,22 +408,27 @@ export function NexusProvider({ children }: { children: ReactNode }) {
   );
 
   const selectedServer: ServerNode = useMemo(
-    () => state.servers.find((s) => s.id === selectedServerId) ?? state.servers[0],
+    () => state.servers.find((s) => s.id === selectedServerId) ?? state.servers[0] ?? FALLBACK_SERVER,
     [state.servers, selectedServerId],
   );
 
   const setAuthenticatedUser = useCallback(
-    (user: UserAccount) => {
+    async (user: UserAccount, token: string) => {
+      setAuthToken(token);
+      setAuthStatus((prev) => ({ ...prev, setupRequired: false }));
       setState((prev) => ({ ...prev, currentUser: user }));
-      fetchState();
+      await fetchState();
     },
     [fetchState],
   );
 
   const handleLogout = useCallback(async () => {
-    logoutStatic();
-    setState((prev) => ({ ...prev, currentUser: null }));
-  }, []);
+    await logoutApi();
+    setAuthToken(null);
+    setState(EMPTY_STATE);
+    setTelemetrySeries([]);
+    await refreshAuthStatus();
+  }, [refreshAuthStatus]);
 
   const handleAddServer = useCallback(
     async (payload: {
@@ -312,7 +440,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       group: string;
       tags: string;
     }) => {
-      const data = addServerStatic(payload);
+      const data = await addServerApi(payload);
       if (data.error || !data.server) {
         pushToast(data.error || 'Failed to add server', 'err');
         return null;
@@ -327,50 +455,65 @@ export function NexusProvider({ children }: { children: ReactNode }) {
 
   const handleEnrollServer = useCallback(
     async (id: string) => {
-      if (enrollServerStatic(id)) {
-        await fetchState();
-        pushToast('Agent mTLS handshake verified.');
+      const res = await enrollServerApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Agent mTLS handshake verified.');
     },
     [fetchState, pushToast],
   );
 
   const handleHealthCheck = useCallback(
     async (id: string) => {
-      if (healthCheckServerStatic(id)) {
-        await fetchState();
-        pushToast('Server health check completed.');
+      const res = await healthCheckServerApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Server health check completed.');
     },
     [fetchState, pushToast],
   );
 
   const handleToggleServerConnection = useCallback(
     async (id: string) => {
-      if (toggleServerConnectionStatic(id)) {
-        await fetchState();
-        pushToast('Updated agent connection state.');
+      const res = await toggleServerConnectionApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Updated agent connection state.');
     },
     [fetchState, pushToast],
   );
 
   const handleRemoveServer = useCallback(
     async (id: string) => {
-      if (removeServerStatic(id)) {
-        await fetchState();
-        pushToast('Server removed from control plane.');
+      const res = await removeServerApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Server removed from control plane.');
     },
     [fetchState, pushToast],
   );
 
   const handleAckAlert = useCallback(
     async (id: string) => {
-      if (ackAlertStatic(id)) {
-        await fetchState();
-        pushToast('Alert acknowledged.');
+      const res = await ackAlertApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Alert acknowledged.');
     },
     [fetchState, pushToast],
   );
@@ -380,10 +523,13 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       name: string,
       action: 'start' | 'stop' | 'restart' | 'reload' | 'toggle-boot',
     ) => {
-      if (serviceActionStatic(name, selectedServer.id, action)) {
-        await fetchState();
-        pushToast(`Service ${name}: ${action} completed.`);
+      const res = await serviceActionApi(name, selectedServer.id, action);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast(`Service ${name}: ${action} completed.`);
     },
     [fetchState, pushToast, selectedServer.id],
   );
@@ -415,7 +561,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
         charset?: string;
       };
     }) => {
-      const data = createWebsiteStatic(payload);
+      const data = await createWebsiteApi(payload);
       if (data.error || !data.website) return { error: data.error };
       await fetchState();
       pushToast(`Created virtual host ${data.website.domain}.`);
@@ -434,7 +580,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
         redirect?: { sourcePath: string; targetUrl: string; statusCode: 301 | 302 };
       },
     ) => {
-      const data = updateWebsiteStatic(id, patch);
+      const data = await updateWebsiteApi(id, patch);
       if (data.error) return { error: data.error };
       await fetchState();
       pushToast('Website configuration updated.');
@@ -445,10 +591,13 @@ export function NexusProvider({ children }: { children: ReactNode }) {
 
   const handleDeleteWebsite = useCallback(
     async (id: string) => {
-      if (deleteWebsiteStatic(id)) {
-        await fetchState();
-        pushToast('Website virtual host deleted.');
+      const res = await deleteWebsiteApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Website virtual host deleted.');
     },
     [fetchState, pushToast],
   );
@@ -468,7 +617,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
         pmMaxChildren?: number;
       };
     }) => {
-      const data = phpActionStatic(payload);
+      const data = await phpActionApi(payload);
       if (data.error) return { error: data.error };
       await fetchState();
       if (payload.extensionName) {
@@ -487,10 +636,13 @@ export function NexusProvider({ children }: { children: ReactNode }) {
 
   const handleRuntimeProcessAction = useCallback(
     async (id: string, action: 'start' | 'stop' | 'restart') => {
-      if (runtimeProcessActionStatic(id, action)) {
-        await fetchState();
-        pushToast(`Process ${action} completed.`);
+      const res = await runtimeProcessActionApi(id, action);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast(`Process ${action} completed.`);
     },
     [fetchState, pushToast],
   );
@@ -503,7 +655,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       username: string;
       password: string;
     }) => {
-      const data = createDatabaseStatic(payload);
+      const data = await createDatabaseApi(payload);
       if (data.error) return { error: data.error };
       await fetchState();
       pushToast(`Created ${payload.engine} database ${payload.name}.`);
@@ -514,26 +666,36 @@ export function NexusProvider({ children }: { children: ReactNode }) {
 
   const handleBackupDatabase = useCallback(
     async (id: string) => {
-      if (backupDatabaseStatic(id)) {
-        await fetchState();
-        pushToast('Encrypted database backup created.');
+      const res = await backupDatabaseApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Encrypted database backup created.');
     },
     [fetchState, pushToast],
   );
 
   const handleDeleteDatabase = useCallback(
     async (id: string) => {
-      if (deleteDatabaseStatic(id)) {
-        await fetchState();
-        pushToast('Database dropped.');
+      const res = await deleteDatabaseApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Database dropped.');
     },
     [fetchState, pushToast],
   );
 
   const handleToggleFirewall = useCallback(async () => {
-    toggleFirewallStatic(selectedServer.id);
+    const res = await toggleFirewallApi(selectedServer.id);
+    if (res.error) {
+      pushToast(res.error, 'err');
+      return;
+    }
     await fetchState();
     pushToast('Updated UFW firewall status.');
   }, [fetchState, pushToast, selectedServer.id]);
@@ -548,7 +710,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       comment: string;
       allowLockoutRisk?: boolean;
     }) => {
-      const data = addFirewallRuleStatic(payload);
+      const data = await addFirewallRuleApi(payload);
       if (data.error) {
         return {
           error: data.error,
@@ -565,27 +727,33 @@ export function NexusProvider({ children }: { children: ReactNode }) {
 
   const handleRemoveFirewallRule = useCallback(
     async (id: string) => {
-      if (removeFirewallRuleStatic(id)) {
-        await fetchState();
-        pushToast('Removed firewall rule.');
+      const res = await removeFirewallRuleApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Removed firewall rule.');
     },
     [fetchState, pushToast],
   );
 
   const handleUnbanIp = useCallback(
     async (jailId: string, ip: string) => {
-      if (unbanIpStatic(jailId, ip)) {
-        await fetchState();
-        pushToast(`Unbanned ${ip}.`);
+      const res = await unbanIpApi(jailId, ip);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast(`Unbanned ${ip}.`);
     },
     [fetchState, pushToast],
   );
 
   const handleIssueSsl = useCallback(
     async (domain: string, keyType: string) => {
-      const data = issueSslStatic(selectedServer.id, domain, keyType);
+      const data = await issueSslApi(selectedServer.id, domain, keyType);
       if (data.error) return { error: data.error };
       await fetchState();
       pushToast(`Issued Let's Encrypt certificate for ${domain}.`);
@@ -596,20 +764,26 @@ export function NexusProvider({ children }: { children: ReactNode }) {
 
   const handleRenewSsl = useCallback(
     async (id: string) => {
-      if (renewSslStatic(id)) {
-        await fetchState();
-        pushToast('Renewed SSL certificate (+90 days).');
+      const res = await renewSslApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Renewed SSL certificate (+90 days).');
     },
     [fetchState, pushToast],
   );
 
   const handleDeleteSsl = useCallback(
     async (id: string) => {
-      if (deleteSslStatic(id)) {
-        await fetchState();
-        pushToast('Deleted SSL certificate.');
+      const res = await deleteSslApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Deleted SSL certificate.');
     },
     [fetchState, pushToast],
   );
@@ -624,7 +798,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       buildCommand: string;
       deployCommand: string;
     }) => {
-      const data = createDeploymentStatic(payload);
+      const data = await createDeploymentApi(payload);
       if (data.error) return { error: data.error };
       await fetchState();
       pushToast(`Deployed ${payload.appName}.`);
@@ -635,20 +809,26 @@ export function NexusProvider({ children }: { children: ReactNode }) {
 
   const handleTriggerDeploy = useCallback(
     async (id: string) => {
-      if (triggerDeployStatic(id)) {
-        await fetchState();
-        pushToast('Pulled latest commit and deployed.');
+      const res = await triggerDeployApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Pulled latest commit and deployed.');
     },
     [fetchState, pushToast],
   );
 
   const handleRollback = useCallback(
     async (id: string) => {
-      if (rollbackDeploymentStatic(id)) {
-        await fetchState();
-        pushToast('Rolled back to previous release.');
+      const res = await rollbackDeploymentApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Rolled back to previous release.');
     },
     [fetchState, pushToast],
   );
@@ -661,7 +841,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       command: string;
       user: string;
     }) => {
-      const data = createCronStatic(payload);
+      const data = await createCronApi(payload);
       if (data.error) return { error: data.error };
       await fetchState();
       pushToast(`Scheduled cron job "${payload.name}".`);
@@ -672,20 +852,26 @@ export function NexusProvider({ children }: { children: ReactNode }) {
 
   const handleToggleCron = useCallback(
     async (id: string) => {
-      if (toggleCronStatic(id)) {
-        await fetchState();
-        pushToast('Updated cron job schedule.');
+      const res = await toggleCronApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Updated cron job schedule.');
     },
     [fetchState, pushToast],
   );
 
   const handleDeleteCron = useCallback(
     async (id: string) => {
-      if (deleteCronStatic(id)) {
-        await fetchState();
-        pushToast('Deleted cron job.');
+      const res = await deleteCronApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Deleted cron job.');
     },
     [fetchState, pushToast],
   );
@@ -696,7 +882,11 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       backupType: 'Full Server' | 'Website' | 'Database';
       storageLocation: 'Local Storage' | 'S3-Compatible' | 'SFTP Remote';
     }) => {
-      createBackupStatic(payload);
+      const res = await createBackupApi(payload);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
+      }
       await fetchState();
       pushToast('Completed encrypted backup archive.');
     },
@@ -705,7 +895,11 @@ export function NexusProvider({ children }: { children: ReactNode }) {
 
   const handleRestoreBackup = useCallback(
     async (id: string) => {
-      const data = restoreBackupStatic(id);
+      const data = await restoreBackupApi(id);
+      if (data.error) {
+        pushToast(data.error, 'err');
+        return {};
+      }
       await fetchState();
       pushToast('Snapshot restored.');
       return { message: data.message };
@@ -715,27 +909,37 @@ export function NexusProvider({ children }: { children: ReactNode }) {
 
   const handleDeleteBackup = useCallback(
     async (id: string) => {
-      if (deleteBackupStatic(id)) {
-        await fetchState();
-        pushToast('Backup archive deleted.');
+      const res = await deleteBackupApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('Backup archive deleted.');
     },
     [fetchState, pushToast],
   );
 
   const handleToggle2FA = useCallback(
     async (enabled: boolean) => {
-      if (toggle2faStatic(enabled)) {
-        await fetchState();
-        pushToast(`Two-Factor Authentication ${enabled ? 'enabled' : 'disabled'}.`);
+      const res = await toggle2faApi(enabled);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast(`Two-Factor Authentication ${enabled ? 'enabled' : 'disabled'}.`);
     },
     [fetchState, pushToast],
   );
 
   const handleSaveThresholds = useCallback(
     async (next: AlertRuleThresholds) => {
-      saveThresholdsStatic(next);
+      const res = await saveThresholdsApi(next);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
+      }
       await fetchState();
       pushToast('Alert thresholds updated.');
     },
@@ -744,29 +948,36 @@ export function NexusProvider({ children }: { children: ReactNode }) {
 
   const handleCreateToken = useCallback(
     async (name: string, role: UserRole) => {
-      const data = createTokenStatic(name, role);
-      if (!data.error) {
-        await fetchState();
-        pushToast(`Issued API token "${name}".`);
-        return { plaintextOnce: data.plaintextOnce };
+      const data = await createTokenApi(name, role);
+      if (data.error) {
+        pushToast(data.error, 'err');
+        return {};
       }
-      return {};
+      await fetchState();
+      pushToast(`Issued API token "${name}".`);
+      return { plaintextOnce: data.plaintextOnce };
     },
     [fetchState, pushToast],
   );
 
   const handleRevokeToken = useCallback(
     async (id: string) => {
-      if (revokeTokenStatic(id)) {
-        await fetchState();
-        pushToast('API token revoked.');
+      const res = await revokeTokenApi(id);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return;
       }
+      await fetchState();
+      pushToast('API token revoked.');
     },
     [fetchState, pushToast],
   );
 
   const value: NexusContextValue = {
     state,
+    authLoading,
+    authStatus,
+    stateLoading,
     selectedServerId,
     setSelectedServerId,
     selectedServer,
@@ -779,6 +990,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     toasts,
     pushToast,
     fetchState,
+    refreshAuthStatus,
     setAuthenticatedUser,
     handleLogout,
     handleAddServer,

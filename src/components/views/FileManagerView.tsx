@@ -8,11 +8,12 @@ import {
   type MouseEvent,
 } from 'react';
 import {
-  getFileTreeStatic,
-  listFilesStatic,
-  mutateFilesStatic,
-  searchFilesStatic,
-} from '../../data/staticControlPlane';
+  getFileTreeApi,
+  listFilesApi,
+  mutateFilesApi,
+  searchFilesApi,
+  type FileMutationPayload,
+} from '../../api/nexusApi';
 import type { FileEntry } from '../../types/nexus';
 import { formatBytes, getParentDirectory } from '../../utils/nexusRules';
 import { FaIcon } from '../FaIcon';
@@ -178,7 +179,10 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
   const [modalActionDir, setModalActionDir] = useState<string>('/var/www');
 
   const fetchTree = useCallback(async () => {
-    setDirTree(getFileTreeStatic());
+    const res = await getFileTreeApi();
+    if (!res.error && res.tree) {
+      setDirTree(res.tree);
+    }
   }, []);
 
   const loadDirectory = useCallback(
@@ -190,7 +194,7 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
       setLoading(true);
       setError(null);
       setContextMenu(null);
-      const data = listFilesStatic(dirPath);
+      const data = await listFilesApi(dirPath);
       if (data.error || !data.path) {
         setError(data.error || 'Failed to read directory.');
         setLoading(false);
@@ -362,7 +366,13 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
     setError(null);
     setSelectedPaths(new Set());
     setActiveSearchTerm(q);
-    setSearchResults(searchFilesStatic(q, searchScope, currentPath));
+    const res = await searchFilesApi(q, searchScope, currentPath);
+    if (res.error) {
+      setError(res.error);
+      setSearchResults([]);
+    } else {
+      setSearchResults(res.entries ?? []);
+    }
   };
 
   const clearSearch = () => {
@@ -373,26 +383,34 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
   };
 
   const postFileAction = async (
-    payload: Parameters<typeof mutateFilesStatic>[0],
+    payload: FileMutationPayload,
     successMessage?: string,
   ): Promise<boolean> => {
     setError(null);
     setNotice(null);
-    const data = mutateFilesStatic(payload);
+    const data = await mutateFilesApi(payload);
     if (data.error) {
       setError(data.error);
       return false;
     }
     if (activeSearchTerm !== null) {
-      setSearchResults(searchFilesStatic(activeSearchTerm, searchScope, currentPath));
+      const searchRes = await searchFilesApi(activeSearchTerm, searchScope, currentPath);
+      if (!searchRes.error) {
+        setSearchResults(searchRes.entries ?? []);
+      }
     }
-    const refreshData = listFilesStatic(currentPath);
+    const [refreshData, treeRes] = await Promise.all([
+      listFilesApi(currentPath),
+      getFileTreeApi(),
+    ]);
     if (!refreshData.error) {
       setEntries(refreshData.entries ?? []);
     } else if (Array.isArray(data.entries)) {
       setEntries(data.entries);
     }
-    setDirTree(getFileTreeStatic());
+    if (!treeRes.error && treeRes.tree) {
+      setDirTree(treeRes.tree);
+    }
     setSelectedPaths(new Set());
     if (successMessage) setNotice(successMessage);
     return true;

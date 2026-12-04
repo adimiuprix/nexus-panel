@@ -12,6 +12,8 @@ import { parseRouteFromPath, resolvePhpBySlug } from '../utils/nexusRules';
 export function PanelLayout() {
   const {
     state,
+    authLoading,
+    stateLoading,
     selectedServer,
     theme,
     toggleTheme,
@@ -61,7 +63,7 @@ export function PanelLayout() {
 
   useEffect(() => {
     if (currentUserId && (activeSection === 'audit-logs' || activeSection === 'dashboard')) {
-      fetchState();
+      void fetchState();
     }
   }, [currentUserId, activeSection, fetchState]);
 
@@ -104,8 +106,24 @@ export function PanelLayout() {
     navigate('/login', { replace: true });
   }, [handleLogout, navigate]);
 
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F7F6F3] dark:bg-[#0C0C0D] text-xs text-stone-500 dark:text-[#8E8D8A]">
+        Loading control plane...
+      </div>
+    );
+  }
+
   if (!state.currentUser) {
     return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+  }
+
+  if (state.servers.length === 0 && stateLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F7F6F3] dark:bg-[#0C0C0D] text-xs text-stone-500 dark:text-[#8E8D8A]">
+        Synchronizing SQLite cluster state...
+      </div>
+    );
   }
 
   const canGoBack = currentHistoryIdx > 0;

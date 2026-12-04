@@ -1,30 +1,72 @@
-import { useState, type FormEvent } from 'react';
-import { loginStatic } from '../data/staticControlPlane';
+import { useEffect, useState, type FormEvent } from 'react';
+import { loginApi, setupInitialAdminApi } from '../api/nexusApi';
 import type { UserAccount } from '../types/nexus';
 import { FaIcon } from './FaIcon';
 
 interface LoginViewProps {
-  onAuthenticated: (user: UserAccount) => void;
+  authLoading?: boolean;
+  setupRequired?: boolean;
+  envPasscodeConfigured?: boolean;
+  defaultEmail?: string;
+  onAuthenticated: (user: UserAccount, token: string) => Promise<void> | void;
 }
 
-export function LoginView({ onAuthenticated }: LoginViewProps) {
-  const [email, setEmail] = useState('admin@nexuspanel.io');
-  const [password, setPassword] = useState('nexus-admin-2026');
+export function LoginView({
+  authLoading = false,
+  setupRequired = false,
+  envPasscodeConfigured = false,
+  defaultEmail = 'admin@nexuspanel.io',
+  onAuthenticated,
+}: LoginViewProps) {
+  const [email, setEmail] = useState(defaultEmail);
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [twoFactorCode, setTwoFactorCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (defaultEmail) {
+      setEmail((prev) => prev || defaultEmail);
+    }
+  }, [defaultEmail]);
+
+  const isFirstRunSetup = setupRequired && !envPasscodeConfigured;
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    setSubmitting(true);
-    const result = loginStatic(email, password, twoFactorCode);
-    setSubmitting(false);
-    if (result.error || !result.user) {
-      setError(result.error || 'Authentication failed.');
-    } else {
-      onAuthenticated(result.user);
+
+    if (isFirstRunSetup) {
+      if (password.length < 8) {
+        setError('Administrator password must be at least 8 characters.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Password confirmation does not match.');
+        return;
+      }
+      setSubmitting(true);
+      const result = await setupInitialAdminApi({ email, password });
+      if (result.error || !result.user || !result.token) {
+        setSubmitting(false);
+        setError(result.error || 'Initial setup failed.');
+        return;
+      }
+      await onAuthenticated(result.user, result.token);
+      setSubmitting(false);
+      return;
     }
+
+    setSubmitting(true);
+    const result = await loginApi({ email, password, twoFactorCode });
+    if (result.error || !result.user || !result.token) {
+      setSubmitting(false);
+      setError(result.error || 'Authentication failed.');
+      return;
+    }
+    await onAuthenticated(result.user, result.token);
+    setSubmitting(false);
   };
 
   return (
@@ -39,73 +81,125 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
               NEXUS Panel
             </h1>
             <p className="text-xs text-stone-500 dark:text-[#8E8D8A]">
-              Your Servers. One Control Center.
+              {isFirstRunSetup
+                ? 'First-Run Administrator Setup'
+                : 'Your Servers. One Control Center.'}
             </p>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label htmlFor="login-email" className="block text-xs font-medium text-stone-700 dark:text-[#B8B6B2] mb-1.5">
-              Administrator Email
-            </label>
-            <input
-              id="login-email"
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-[#0E0E10] text-stone-900 dark:text-[#F3F1EE] focus:outline-none focus:ring-2 focus:ring-[#EA4C18]/40 focus:border-[#EA4C18]"
-            />
+        {authLoading ? (
+          <div className="py-10 text-center text-xs text-stone-500 dark:text-[#8E8D8A]">
+            Checking control plane security status...
           </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {isFirstRunSetup && (
+              <div className="rounded-xl border border-[#EA4C18]/30 bg-[#EA4C18]/8 px-3.5 py-2.5 text-xs text-stone-700 dark:text-[#D5D3CE]">
+                Set your initial Super Administrator password to lock and initialize this SQLite control plane.
+              </div>
+            )}
 
-          <div>
-            <label htmlFor="login-password" className="block text-xs font-medium text-stone-700 dark:text-[#B8B6B2] mb-1.5">
-              Password
-            </label>
-            <input
-              id="login-password"
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-[#0E0E10] text-stone-900 dark:text-[#F3F1EE] focus:outline-none focus:ring-2 focus:ring-[#EA4C18]/40 focus:border-[#EA4C18]"
-            />
-          </div>
+            <div>
+              <label
+                htmlFor="login-email"
+                className="block text-xs font-medium text-stone-700 dark:text-[#B8B6B2] mb-1.5"
+              >
+                Administrator Email
+              </label>
+              <input
+                id="login-email"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-[#0E0E10] text-stone-900 dark:text-[#F3F1EE] focus:outline-none focus:ring-2 focus:ring-[#EA4C18]/40 focus:border-[#EA4C18]"
+              />
+            </div>
 
-          <div>
-            <label htmlFor="login-2fa" className="block text-xs font-medium text-stone-700 dark:text-[#B8B6B2] mb-1.5">
-              Two-Factor Code (optional for demo)
-            </label>
-            <input
-              id="login-2fa"
-              type="text"
-              inputMode="numeric"
-              placeholder="6-digit TOTP code"
-              value={twoFactorCode}
-              onChange={(e) => setTwoFactorCode(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm font-mono rounded-xl border border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-[#0E0E10] text-stone-900 dark:text-[#F3F1EE] focus:outline-none focus:ring-2 focus:ring-[#EA4C18]/40 focus:border-[#EA4C18]"
-            />
-          </div>
+            <div>
+              <label
+                htmlFor="login-password"
+                className="block text-xs font-medium text-stone-700 dark:text-[#B8B6B2] mb-1.5"
+              >
+                {isFirstRunSetup ? 'Create Password (min. 8 characters)' : 'Password'}
+              </label>
+              <input
+                id="login-password"
+                type="password"
+                required
+                autoComplete={isFirstRunSetup ? 'new-password' : 'current-password'}
+                placeholder={isFirstRunSetup ? 'Minimum 8 characters' : 'Enter administrator password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-[#0E0E10] text-stone-900 dark:text-[#F3F1EE] focus:outline-none focus:ring-2 focus:ring-[#EA4C18]/40 focus:border-[#EA4C18]"
+              />
+            </div>
 
-          {error && (
-            <p role="alert" className="text-xs text-red-600 dark:text-red-400">
-              {error}
-            </p>
-          )}
+            {isFirstRunSetup ? (
+              <div>
+                <label
+                  htmlFor="login-confirm-password"
+                  className="block text-xs font-medium text-stone-700 dark:text-[#B8B6B2] mb-1.5"
+                >
+                  Confirm Password
+                </label>
+                <input
+                  id="login-confirm-password"
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  placeholder="Re-enter password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-[#0E0E10] text-stone-900 dark:text-[#F3F1EE] focus:outline-none focus:ring-2 focus:ring-[#EA4C18]/40 focus:border-[#EA4C18]"
+                />
+              </div>
+            ) : (
+              <div>
+                <label
+                  htmlFor="login-2fa"
+                  className="block text-xs font-medium text-stone-700 dark:text-[#B8B6B2] mb-1.5"
+                >
+                  Two-Factor Code (if enabled)
+                </label>
+                <input
+                  id="login-2fa"
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="6-digit TOTP code"
+                  value={twoFactorCode}
+                  onChange={(e) => setTwoFactorCode(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm font-mono rounded-xl border border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-[#0E0E10] text-stone-900 dark:text-[#F3F1EE] focus:outline-none focus:ring-2 focus:ring-[#EA4C18]/40 focus:border-[#EA4C18]"
+                />
+              </div>
+            )}
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full py-2.5 px-4 text-sm font-semibold rounded-full bg-[#EA4C18] hover:bg-[#D43F0E] text-white transition-colors cursor-pointer disabled:opacity-50"
-          >
-            {submitting ? 'Authenticating...' : 'Sign In to Control Plane'}
-          </button>
-        </form>
+            {error && (
+              <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                {error}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-2.5 px-4 text-sm font-semibold rounded-full bg-[#EA4C18] hover:bg-[#D43F0E] text-white transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {submitting
+                ? isFirstRunSetup
+                  ? 'Initializing...'
+                  : 'Authenticating...'
+                : isFirstRunSetup
+                  ? 'Claim Admin & Open Control Plane'
+                  : 'Sign In to Control Plane'}
+            </button>
+          </form>
+        )}
 
         <div className="mt-6 pt-5 border-t border-stone-200 dark:border-white/[0.08] flex items-center justify-between text-xs text-stone-500 dark:text-[#8E8D8A]">
-          <span>RBAC &amp; Audit Logging Active</span>
-          <span>TLS 1.3 Session</span>
+          <span>SQLite Persistence &amp; RBAC</span>
+          <span>Bearer Session</span>
         </div>
       </div>
     </div>

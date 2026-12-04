@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { runStaticDiagnostics } from '../data/staticControlPlane';
+import { runDiagnosticsApi } from '../api/nexusApi';
 import { FaIcon } from './FaIcon';
 import { ActionButton, BannerAlert, PanelCard } from './ui';
 
@@ -28,8 +28,12 @@ export function AiDiagnosticsPanel({
     setError(null);
     setResult(null);
 
-    const analysis = runStaticDiagnostics(serverId, query, focus);
-    setResult(analysis);
+    const res = await runDiagnosticsApi(serverId, query, focus);
+    if (res.error || !res.analysis) {
+      setError(res.error || 'Failed to run diagnostics.');
+    } else {
+      setResult(res.analysis);
+    }
     setLoading(false);
   };
 
