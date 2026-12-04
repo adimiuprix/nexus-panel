@@ -1,4 +1,6 @@
 import type { IconProp } from '@fortawesome/fontawesome-svg-core';
+import { Link } from 'react-router';
+import { getSectionPath } from '../routes/navConfig';
 import type { NavSectionId } from '../types/nexus';
 import { FaIcon } from './FaIcon';
 
@@ -12,7 +14,7 @@ interface SidebarProps {
   activeId: NavSectionId;
   collapsed: boolean;
   mobileOpen: boolean;
-  onSelect: (id: NavSectionId) => void;
+  onSelect?: (id: NavSectionId) => void;
   onToggleCollapse: () => void;
   onCloseMobile: () => void;
   onOpenCommandPalette: () => void;
@@ -72,11 +74,10 @@ export function Sidebar({
             {group.items.map((item) => {
               const active = activeId === item.id;
               return (
-                <button
+                <Link
                   key={item.id}
-                  type="button"
+                  to={getSectionPath(item.id)}
                   onClick={() => {
-                    onSelect(item.id);
                     if (isMobileDrawer) onCloseMobile();
                   }}
                   title={collapsed && !isMobileDrawer ? item.label : undefined}
@@ -111,7 +112,7 @@ export function Sidebar({
                       {item.badgeCount}
                     </span>
                   )}
-                </button>
+                </Link>
               );
             })}
           </div>
@@ -136,16 +137,15 @@ export function Sidebar({
           <p className="text-[11px] leading-relaxed text-stone-500 dark:text-[#8E8D8A] mb-3">
             Monitor CPU, RAM, Disk I/O, and run root-cause diagnostics on this VPS.
           </p>
-          <button
-            type="button"
+          <Link
+            to={getSectionPath('monitoring')}
             onClick={() => {
-              onSelect('monitoring');
               if (isMobileDrawer) onCloseMobile();
             }}
-            className="w-full py-1.5 px-3 rounded-full bg-[#EA4C18] hover:bg-[#D43F0E] text-white text-xs font-semibold transition-colors cursor-pointer"
+            className="block text-center w-full py-1.5 px-3 rounded-full bg-[#EA4C18] hover:bg-[#D43F0E] text-white text-xs font-semibold transition-colors cursor-pointer"
           >
             Open VPS Monitor
-          </button>
+          </Link>
         </div>
       </div>
     );
