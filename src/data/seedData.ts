@@ -25,7 +25,7 @@ export const ADMIN_AVATAR_URL = '/src/assets/images/avatar_admin_operator_179617
 
 export const INITIAL_USERS: UserAccount[] = [
   {
-    id: 'usr-1',
+    id: 1,
     name: 'Henrik Lindqvist',
     email: 'admin@nexuspanel.io',
     role: 'Super Administrator',
@@ -33,33 +33,6 @@ export const INITIAL_USERS: UserAccount[] = [
     twoFactorEnabled: true,
     lastLoginAt: '2026-12-01T16:40:00Z',
     avatarUrl: ADMIN_AVATAR_URL,
-  },
-  {
-    id: 'usr-2',
-    name: 'Nadia Kusuma',
-    email: 'nadia.ops@nexuspanel.io',
-    role: 'Administrator',
-    status: 'Active',
-    twoFactorEnabled: true,
-    lastLoginAt: '2026-12-01T14:18:00Z',
-  },
-  {
-    id: 'usr-3',
-    name: 'Rafi Pratama',
-    email: 'rafi.deploy@nexuspanel.io',
-    role: 'Operator',
-    status: 'Active',
-    twoFactorEnabled: false,
-    lastLoginAt: '2026-12-01T11:05:00Z',
-  },
-  {
-    id: 'usr-4',
-    name: 'Elena Vance',
-    email: 'audit.readonly@nexuspanel.io',
-    role: 'Read Only',
-    status: 'Active',
-    twoFactorEnabled: true,
-    lastLoginAt: '2026-11-30T19:22:00Z',
   },
 ];
 
@@ -1088,7 +1061,7 @@ export const INITIAL_TOKENS: ApiToken[] = [
 export const INITIAL_AUDIT_LOGS: AuditLogEntry[] = [
   {
     id: 'aud-1',
-    userId: 'usr-1',
+    userId: '1',
     userEmail: 'admin@nexuspanel.io',
     serverId: 'srv-prod-01',
     serverName: 'prod-edge-01',
@@ -1101,8 +1074,8 @@ export const INITIAL_AUDIT_LOGS: AuditLogEntry[] = [
   },
   {
     id: 'aud-2',
-    userId: 'usr-3',
-    userEmail: 'rafi.deploy@nexuspanel.io',
+    userId: '1',
+    userEmail: 'admin@nexuspanel.io',
     serverId: 'srv-api-02',
     serverName: 'api-core-02',
     action: 'DEPLOY_APPLICATION',
@@ -1114,8 +1087,8 @@ export const INITIAL_AUDIT_LOGS: AuditLogEntry[] = [
   },
   {
     id: 'aud-3',
-    userId: 'usr-2',
-    userEmail: 'nadia.ops@nexuspanel.io',
+    userId: '1',
+    userEmail: 'admin@nexuspanel.io',
     serverId: 'srv-prod-01',
     serverName: 'prod-edge-01',
     action: 'FIREWALL_ADD_RULE',

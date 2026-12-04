@@ -107,7 +107,7 @@ function appendAudit(
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
-    actor?.id ?? 'system',
+    actor ? String(actor.id) : 'system',
     actor?.email ?? 'system@nexuspanel.io',
     serverId,
     serverName,
@@ -290,7 +290,7 @@ function signAccessJwt(user: UserAccount): string {
 
   const nowSec = Math.floor(Date.now() / 1000);
   const payload: AccessJwtPayload = {
-    sub: user.id,
+    sub: String(user.id),
     email: user.email,
     role: user.role,
     typ: 'access',
@@ -348,7 +348,7 @@ function verifyAccessJwt(token: string): AccessJwtPayload | null {
   if (
     !payload ||
     typeof payload.sub !== 'string' ||
-    !payload.sub ||
+    !/^\d+$/.test(payload.sub) ||
     payload.typ !== 'access' ||
     typeof payload.exp !== 'number' ||
     !Number.isFinite(payload.exp) ||
@@ -380,7 +380,7 @@ export function getAuthStatus(): {
   };
 }
 
-function issueRefreshSession(userId: string, ipAddress: string): string {
+function issueRefreshSession(userId: number, ipAddress: string): string {
   const nowIso = new Date().toISOString();
   db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso);
   const rawToken = `nxp_rt_${crypto.randomBytes(32).toString('hex')}`;
@@ -396,9 +396,11 @@ export function authenticateBearerToken(rawToken: string | undefined): UserAccou
   if (!rawToken || !rawToken.trim()) return null;
   const payload = verifyAccessJwt(rawToken.trim());
   if (!payload) return null;
+  const numericId = Number(payload.sub);
+  if (!Number.isSafeInteger(numericId) || numericId <= 0) return null;
   const row = db
     .prepare("SELECT * FROM users WHERE id = ? AND status = 'Active' LIMIT 1")
-    .get(payload.sub) as DbRow | undefined;
+    .get(numericId) as DbRow | undefined;
   return row ? mapUserRow(row) : null;
 }
 
@@ -444,7 +446,7 @@ export function setupInitialAdmin(payload: {
         db.exec('ROLLBACK;');
         return { error: 'No active administrator account found to configure.' };
       }
-      db.prepare('UPDATE users SET email = ? WHERE id = ?').run(cleanEmail, String(targetRow.id));
+      db.prepare('UPDATE users SET email = ? WHERE id = ?').run(cleanEmail, Number(targetRow.id));
     }
 
     const passwordHash = hashSecret(password);
@@ -452,12 +454,12 @@ export function setupInitialAdmin(payload: {
     db.prepare('UPDATE users SET password_hash = ?, last_login_at = ? WHERE id = ?').run(
       passwordHash,
       nowIso,
-      String(targetRow.id),
+      Number(targetRow.id),
     );
 
     const updatedRow = db
       .prepare('SELECT * FROM users WHERE id = ?')
-      .get(String(targetRow.id)) as DbRow;
+      .get(Number(targetRow.id)) as DbRow;
     const user = mapUserRow(updatedRow);
     const accessToken = signAccessJwt(user);
     const refreshToken = issueRefreshSession(user.id, ip);

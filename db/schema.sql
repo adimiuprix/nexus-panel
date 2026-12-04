@@ -3,9 +3,9 @@
 
 PRAGMA foreign_keys = ON;
 
--- 1. Administrator & Operator Accounts
+-- 1. Single Panel Administrator Account (enforced single-row + auto-increment integer ID)
 CREATE TABLE IF NOT EXISTS users (
-  id TEXT PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE COLLATE NOCASE,
   role TEXT NOT NULL CHECK (role IN ('Super Administrator', 'Administrator', 'Operator', 'Read Only')),
@@ -17,10 +17,17 @@ CREATE TABLE IF NOT EXISTS users (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
--- 2. Authenticated Control Plane Sessions (stores SHA-256 digest of bearer token)
+CREATE TRIGGER IF NOT EXISTS enforce_single_user
+BEFORE INSERT ON users
+WHEN (SELECT COUNT(*) FROM users) >= 1
+BEGIN
+  SELECT RAISE(ABORT, 'Only one panel user account is allowed.');
+END;
+
+-- 2. Authenticated Control Plane Sessions (stores SHA-256 digest of refresh token)
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
   ip_address TEXT NOT NULL DEFAULT '127.0.0.1',
   expires_at TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),

@@ -1,7 +1,7 @@
 export type UserRole = 'Super Administrator' | 'Administrator' | 'Operator' | 'Read Only';
 
 export interface UserAccount {
-  id: string;
+  id: number;
   name: string;
   email: string;
   role: UserRole;

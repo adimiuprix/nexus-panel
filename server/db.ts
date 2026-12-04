@@ -77,6 +77,134 @@ db.exec('PRAGMA synchronous = NORMAL;');
 db.exec('PRAGMA busy_timeout = 5000;');
 db.exec('PRAGMA foreign_keys = ON;');
 
+function migrateUsersTableToSingleAutoIncrement(): void {
+  const userCols = db.prepare('PRAGMA table_info(users);').all() as Array<{
+    name: string;
+    type: string;
+    pk: number;
+  }>;
+  if (userCols.length === 0) return;
+
+  const idCol = userCols.find((c) => c.name === 'id');
+  const userCount = (db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number })
+    .count;
+  const needsAutoIncMigration =
+    !idCol || idCol.type.toUpperCase() !== 'INTEGER' || idCol.pk !== 1;
+
+  if (!needsAutoIncMigration && userCount <= 1) return;
+
+  const primaryRow = db
+    .prepare(
+      `SELECT * FROM users
+       ORDER BY (password_hash IS NOT NULL) DESC, (role = 'Super Administrator') DESC, rowid ASC
+       LIMIT 1`,
+    )
+    .get() as Record<string, unknown> | undefined;
+
+  if (!needsAutoIncMigration) {
+    if (primaryRow) {
+      db.prepare('DELETE FROM users WHERE id != ?').run(Number(primaryRow.id));
+    }
+    return;
+  }
+
+  db.exec('PRAGMA foreign_keys = OFF;');
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec('DROP TRIGGER IF EXISTS enforce_single_user;');
+    db.exec(`
+      CREATE TABLE users_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        role TEXT NOT NULL CHECK (role IN ('Super Administrator', 'Administrator', 'Operator', 'Read Only')),
+        status TEXT NOT NULL DEFAULT 'Active' CHECK (status IN ('Active', 'Suspended')),
+        two_factor_enabled INTEGER NOT NULL DEFAULT 0 CHECK (two_factor_enabled IN (0, 1)),
+        password_hash TEXT,
+        last_login_at TEXT NOT NULL,
+        avatar_url TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+      );
+    `);
+
+    let newUserId: number | null = null;
+    let oldUserIdStr: string | null = null;
+    if (primaryRow) {
+      oldUserIdStr = String(primaryRow.id);
+      const inserted = db
+        .prepare(`
+          INSERT INTO users_new (
+            name, email, role, status, two_factor_enabled, password_hash, last_login_at, avatar_url, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))
+        `)
+        .run(
+          String(primaryRow.name),
+          String(primaryRow.email),
+          String(primaryRow.role),
+          String(primaryRow.status),
+          Number(primaryRow.two_factor_enabled ? 1 : 0),
+          primaryRow.password_hash ? String(primaryRow.password_hash) : null,
+          String(primaryRow.last_login_at),
+          primaryRow.avatar_url ? String(primaryRow.avatar_url) : null,
+          primaryRow.created_at ? String(primaryRow.created_at) : null,
+        );
+      newUserId = Number(inserted.lastInsertRowid);
+    }
+
+    const sessionCols = db.prepare('PRAGMA table_info(sessions);').all() as Array<{ name: string }>;
+    db.exec(`
+      CREATE TABLE sessions_new (
+        token_hash TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        ip_address TEXT NOT NULL DEFAULT '127.0.0.1',
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+    `);
+
+    if (sessionCols.length > 0 && newUserId !== null && oldUserIdStr !== null) {
+      const oldSessions = db
+        .prepare('SELECT token_hash, ip_address, expires_at, created_at FROM sessions WHERE CAST(user_id AS TEXT) = ?')
+        .all(oldUserIdStr) as Array<Record<string, unknown>>;
+      const insertSess = db.prepare(`
+        INSERT INTO sessions_new (token_hash, user_id, ip_address, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?)
+      `);
+      for (const s of oldSessions) {
+        insertSess.run(
+          String(s.token_hash),
+          newUserId,
+          String(s.ip_address ?? '127.0.0.1'),
+          String(s.expires_at),
+          String(s.created_at),
+        );
+      }
+    }
+
+    db.exec('DROP TABLE IF EXISTS sessions;');
+    db.exec('DROP TABLE users;');
+    db.exec('ALTER TABLE users_new RENAME TO users;');
+    db.exec('ALTER TABLE sessions_new RENAME TO sessions;');
+
+    if (newUserId !== null && oldUserIdStr !== null) {
+      db.prepare('UPDATE audit_logs SET user_id = ? WHERE user_id = ?').run(
+        String(newUserId),
+        oldUserIdStr,
+      );
+    }
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+}
+
+migrateUsersTableToSingleAutoIncrement();
+
 const schemaSql = fs.readFileSync(SCHEMA_PATH, 'utf8');
 db.exec(schemaSql);
 
@@ -125,12 +253,11 @@ function seedDatabaseIfEmpty(): void {
   db.exec('BEGIN IMMEDIATE;');
   try {
     const insertUser = db.prepare(`
-      INSERT INTO users (id, name, email, role, status, two_factor_enabled, password_hash, last_login_at, avatar_url)
-      VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+      INSERT INTO users (name, email, role, status, two_factor_enabled, password_hash, last_login_at, avatar_url)
+      VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
     `);
-    for (const u of INITIAL_USERS) {
+    for (const u of INITIAL_USERS.slice(0, 1)) {
       insertUser.run(
-        u.id,
         u.name,
         u.email,
         u.role,
@@ -550,7 +677,7 @@ type DbRow = Record<string, unknown>;
 
 export function mapUserRow(row: DbRow): UserAccount {
   return {
-    id: String(row.id),
+    id: Number(row.id),
     name: String(row.name),
     email: String(row.email),
     role: row.role as UserAccount['role'],
