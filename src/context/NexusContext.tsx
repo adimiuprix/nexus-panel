@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -244,13 +245,16 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     }, 3600);
   }, []);
 
+  const selectedServerIdRef = useRef(selectedServerId);
+  selectedServerIdRef.current = selectedServerId;
+
   const fetchState = useCallback(async () => {
     const data = getStaticAppState();
     setState(data);
-    if (data.servers.length > 0 && !data.servers.some((s) => s.id === selectedServerId)) {
+    if (data.servers.length > 0 && !data.servers.some((s) => s.id === selectedServerIdRef.current)) {
       setSelectedServerId(data.servers[0].id);
     }
-  }, [selectedServerId]);
+  }, []);
 
   const fetchTelemetry = useCallback(async (srvId: string, timeRange: TimeRange) => {
     const data = getStaticTelemetry(srvId, timeRange);
@@ -264,14 +268,16 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const currentUserId = state.currentUser?.id ?? null;
+
   useEffect(() => {
-    if (!state.currentUser) return;
+    if (!currentUserId) return;
     fetchTelemetry(selectedServerId, range);
     const timer = setInterval(() => {
       fetchTelemetry(selectedServerId, range);
     }, 5000);
     return () => clearInterval(timer);
-  }, [state.currentUser, selectedServerId, range, fetchTelemetry]);
+  }, [currentUserId, selectedServerId, range, fetchTelemetry]);
 
   const unreadAlerts = useMemo(
     () => (state.alerts ?? []).filter((a) => !a.acknowledged).length,

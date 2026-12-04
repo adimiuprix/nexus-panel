@@ -57,11 +57,13 @@ export function PanelLayout() {
   const activeSection: NavSectionId = parsedRoute.section ?? 'dashboard';
   const selectedRuntimeSlug = parsedRoute.runtimeSlug;
 
+  const currentUserId = state.currentUser?.id ?? null;
+
   useEffect(() => {
-    if (state.currentUser && (activeSection === 'audit-logs' || activeSection === 'dashboard')) {
+    if (currentUserId && (activeSection === 'audit-logs' || activeSection === 'dashboard')) {
       fetchState();
     }
-  }, [state.currentUser, activeSection, fetchState]);
+  }, [currentUserId, activeSection, fetchState]);
 
   const navGroups = useMemo(() => getNavGroups(unreadAlerts), [unreadAlerts]);
 
