@@ -219,25 +219,31 @@ func (s *AuthService) SetupInitialAdmin(payload SetupPayload) AuthResult {
 		return AuthResult{Error: "Initial administrator password is already configured. Please sign in."}
 	}
 
-	targetRow, ok := server.GetMap("SELECT * FROM users WHERE LOWER(email) = LOWER(?) AND status = 'Active' LIMIT 1", cleanEmail)
-	if !ok {
-		targetRow, ok = server.GetMap("SELECT * FROM users WHERE role = 'Super Administrator' AND status = 'Active' ORDER BY rowid ASC LIMIT 1")
-		if !ok {
+	// --- gunakan tx bukan server.DB agar tidak deadlock pada SQLite single-connection ---
+	var userId int64
+	err = tx.QueryRow("SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND status = 'Active' LIMIT 1", cleanEmail).Scan(&userId)
+	if err != nil {
+		// coba ambil Super Administrator pertama
+		err = tx.QueryRow("SELECT id FROM users WHERE role = 'Super Administrator' AND status = 'Active' ORDER BY rowid ASC LIMIT 1").Scan(&userId)
+		if err != nil {
 			return AuthResult{Error: "No active administrator account found to configure."}
 		}
-		if _, err := tx.Exec("UPDATE users SET email = ? WHERE id = ?", cleanEmail, int64(server.RowNum(targetRow, "id"))); err != nil {
+		if _, err := tx.Exec("UPDATE users SET email = ? WHERE id = ?", cleanEmail, userId); err != nil {
 			return AuthResult{Error: "Failed to update administrator."}
 		}
-		targetRow, _ = server.GetMap("SELECT * FROM users WHERE id = ?", int64(server.RowNum(targetRow, "id")))
 	}
 
 	passwordHash := server.HashSecret(password)
 	nowIso := time.Now().UTC().Format(time.RFC3339Nano)
-	userId := int64(server.RowNum(targetRow, "id"))
 	if _, err := tx.Exec("UPDATE users SET password_hash = ?, last_login_at = ? WHERE id = ?", passwordHash, nowIso, userId); err != nil {
 		return AuthResult{Error: "Failed to configure administrator."}
 	}
 
+	if err := tx.Commit(); err != nil {
+		return AuthResult{Error: "Transaction commit failed."}
+	}
+
+	// Setelah commit, baca ulang row via koneksi biasa
 	updatedRow, ok := server.GetMap("SELECT * FROM users WHERE id = ?", userId)
 	if !ok {
 		return AuthResult{Error: "Failed to reload administrator."}
@@ -246,9 +252,6 @@ func (s *AuthService) SetupInitialAdmin(payload SetupPayload) AuthResult {
 	accessToken := s.SignAccessJwt(user)
 	refreshToken := s.issueRefreshSession(int64(user.ID), ip)
 	s.AppendAudit(&user, "AUTH_INITIAL_SETUP", user.Email, fmt.Sprintf("Configured initial administrator credentials (%s)", user.Role), nil, "info", ip)
-	if err := tx.Commit(); err != nil {
-		return AuthResult{Error: "Transaction commit failed."}
-	}
 	return AuthResult{User: &user, AccessToken: accessToken, RefreshToken: refreshToken}
 }
 
@@ -323,13 +326,9 @@ func (s *AuthService) RefreshAccessSession(rawRefreshToken string, ipAddress str
 	tokenHash := server.DigestToken(token)
 	nowIso := time.Now().UTC().Format(time.RFC3339Nano)
 
-	tx, err := server.DB.Begin()
-	if err != nil {
-		return AuthResult{Error: "Transaction failed."}
-	}
-	defer func() { _ = tx.Rollback() }()
+	// Gunakan satu koneksi saja, tanpa transaksi terpisah, agar tidak deadlock
+	_, _ = server.DB.Exec("DELETE FROM sessions WHERE expires_at <= ?", nowIso)
 
-	_, _ = tx.Exec("DELETE FROM sessions WHERE expires_at <= ?", nowIso)
 	row, ok := server.GetMap(`
 		SELECT u.*
 		FROM sessions s
@@ -340,13 +339,11 @@ func (s *AuthService) RefreshAccessSession(rawRefreshToken string, ipAddress str
 	if !ok {
 		return AuthResult{Error: "Refresh session expired or invalid."}
 	}
-	_, _ = tx.Exec("DELETE FROM sessions WHERE token_hash = ?", tokenHash)
+
+	_, _ = server.DB.Exec("DELETE FROM sessions WHERE token_hash = ?", tokenHash)
 	user := server.MapUserRow(row)
 	accessToken := s.SignAccessJwt(user)
 	refreshToken := s.issueRefreshSession(int64(user.ID), ipAddress)
-	if err := tx.Commit(); err != nil {
-		return AuthResult{Error: "Transaction commit failed."}
-	}
 	return AuthResult{User: &user, AccessToken: accessToken, RefreshToken: refreshToken}
 }
 
