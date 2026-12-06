@@ -1,7 +1,14 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
-import type { TimeRange, UserAccount, UserRole, WebServerEngine } from './src/types/nexus.ts';
+import type {
+  SitePreset,
+  TimeRange,
+  UserAccount,
+  UserRole,
+  WebServerEngine,
+  WebsiteLanguage,
+} from './src/types/nexus.ts';
 import {
   ackAlert,
   addFirewallRule,
@@ -250,7 +257,7 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/telemetry', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    const serverId = String(req.query.serverId || 'srv-prod-01');
+    const serverId = String(req.query.serverId || '');
     const rawRange = String(req.query.range || '5m');
     const validRanges = new Set<TimeRange>(['5m', '15m', '1h', '24h', '7d']);
     const range: TimeRange = validRanges.has(rawRange as TimeRange) ? (rawRange as TimeRange) : '5m';
@@ -335,7 +342,7 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Invalid service action.' });
       return;
     }
-    const serverId = String((req.body as { serverId?: string } | undefined)?.serverId || 'srv-prod-01');
+    const serverId = String((req.body as { serverId?: string } | undefined)?.serverId || '');
     const svc = serviceAction(
       req.user!,
       paramStr(req.params.name),
@@ -362,13 +369,12 @@ async function startServer(): Promise<void> {
         documentRoot: string;
         description: string;
         webServer: WebServerEngine;
+        language?: WebsiteLanguage;
+        runtimeVersion?: string;
+        appPort?: number | null;
+        startCommand?: string | null;
         phpVersion: string;
-        sitePreset:
-          | 'Standard Web'
-          | 'Laravel / Symfony'
-          | 'WordPress'
-          | 'SPA (React / Vue)'
-          | 'Reverse Proxy';
+        sitePreset: SitePreset;
         proxyTarget?: string;
         sslEnabled: boolean;
         forceHttps: boolean;
@@ -503,7 +509,7 @@ async function startServer(): Promise<void> {
     const body = (req.body ?? {}) as { serverId?: string; domain?: string; keyType?: string };
     const result = issueSsl(
       req.user!,
-      String(body.serverId || 'srv-prod-01'),
+      String(body.serverId || ''),
       String(body.domain || ''),
       String(body.keyType || 'ECDSA P-256'),
       getClientIp(req),
@@ -673,7 +679,7 @@ async function startServer(): Promise<void> {
     const body = (req.body ?? {}) as { serverId?: string; command?: string };
     const result = execTerminalCommand(
       req.user!,
-      String(body.serverId || 'srv-prod-01'),
+      String(body.serverId || ''),
       String(body.command || ''),
       getClientIp(req),
     );
@@ -701,7 +707,7 @@ async function startServer(): Promise<void> {
           ? body.focus
           : 'infrastructure_root_cause';
       const result = await runDiagnostics({
-        serverId: String(body.serverId || 'srv-prod-01'),
+        serverId: String(body.serverId || ''),
         question: String(body.question),
         focus,
       });

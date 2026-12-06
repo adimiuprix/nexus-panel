@@ -1,5 +1,6 @@
 -- NEXUS Panel Relational SQLite Schema
 -- Compatible with SQLite 3 / Node.js node:sqlite (DatabaseSync)
+-- Every table uses an auto-incrementing INTEGER PRIMARY KEY (`id`).
 
 PRAGMA foreign_keys = ON;
 
@@ -26,7 +27,8 @@ END;
 
 -- 2. Authenticated Control Plane Sessions (stores SHA-256 digest of refresh token)
 CREATE TABLE IF NOT EXISTS sessions (
-  token_hash TEXT PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  token_hash TEXT NOT NULL UNIQUE,
   user_id INTEGER NOT NULL,
   ip_address TEXT NOT NULL DEFAULT '127.0.0.1',
   expires_at TEXT NOT NULL,
@@ -38,7 +40,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 
 -- 3. Managed VPS / Server Nodes
 CREATE TABLE IF NOT EXISTS servers (
-  id TEXT PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   hostname TEXT NOT NULL,
   ip_address TEXT NOT NULL,
@@ -77,16 +79,20 @@ CREATE TABLE IF NOT EXISTS servers (
   sort_order INTEGER NOT NULL DEFAULT 0
 );
 
--- 4. Websites / Virtual Hosts
+-- 4. Websites / Virtual Hosts (supports PHP, Node.js, and Go)
 CREATE TABLE IF NOT EXISTS websites (
-  id TEXT PRIMARY KEY,
-  server_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
   domain TEXT NOT NULL,
   aliases_json TEXT NOT NULL DEFAULT '[]',
   ports_json TEXT NOT NULL DEFAULT '[80]',
   document_root TEXT NOT NULL,
   description TEXT,
   web_server TEXT NOT NULL CHECK (web_server IN ('Nginx', 'Apache', 'OpenResty')),
+  language TEXT NOT NULL DEFAULT 'php' CHECK (language IN ('php', 'nodejs', 'go')),
+  runtime_version TEXT,
+  app_port INTEGER,
+  start_command TEXT,
   php_version TEXT NOT NULL,
   site_preset TEXT,
   proxy_target TEXT,
@@ -106,10 +112,12 @@ CREATE TABLE IF NOT EXISTS websites (
 );
 CREATE INDEX IF NOT EXISTS idx_websites_server_id ON websites(server_id);
 CREATE INDEX IF NOT EXISTS idx_websites_domain ON websites(domain);
+CREATE INDEX IF NOT EXISTS idx_websites_language ON websites(language);
 
 -- 5. PHP Runtime Versions & FPM Pools
 CREATE TABLE IF NOT EXISTS php_versions (
-  version TEXT PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  version TEXT NOT NULL UNIQUE,
   installed INTEGER NOT NULL DEFAULT 1 CHECK (installed IN (0, 1)),
   is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
   fpm_status TEXT NOT NULL CHECK (fpm_status IN ('running', 'stopped')),
@@ -122,12 +130,12 @@ CREATE TABLE IF NOT EXISTS php_versions (
   php_ini_snippet TEXT NOT NULL
 );
 
--- 6. Managed Application Runtime Processes (Node.js, Python, PHP-FPM)
+-- 6. Managed Application Runtime Processes (Node.js, Python, PHP-FPM, Go)
 CREATE TABLE IF NOT EXISTS runtime_processes (
-  id TEXT PRIMARY KEY,
-  server_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
   name TEXT NOT NULL,
-  runtime TEXT NOT NULL CHECK (runtime IN ('Node.js', 'Python', 'PHP-FPM')),
+  runtime TEXT NOT NULL CHECK (runtime IN ('Node.js', 'Python', 'PHP-FPM', 'Go')),
   version TEXT NOT NULL,
   port INTEGER NOT NULL,
   pid INTEGER NOT NULL,
@@ -141,8 +149,8 @@ CREATE INDEX IF NOT EXISTS idx_runtime_processes_server_id ON runtime_processes(
 
 -- 7. Managed Database Instances
 CREATE TABLE IF NOT EXISTS databases (
-  id TEXT PRIMARY KEY,
-  server_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
   name TEXT NOT NULL,
   engine TEXT NOT NULL CHECK (engine IN ('MySQL', 'MariaDB', 'PostgreSQL')),
   version TEXT NOT NULL,
@@ -159,8 +167,8 @@ CREATE INDEX IF NOT EXISTS idx_databases_server_id ON databases(server_id);
 
 -- 8. Database Users & Credentials (salted scrypt hash stored on server)
 CREATE TABLE IF NOT EXISTS database_users (
-  id TEXT PRIMARY KEY,
-  server_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
   username TEXT NOT NULL,
   engine TEXT NOT NULL CHECK (engine IN ('MySQL', 'MariaDB', 'PostgreSQL')),
   host_scope TEXT NOT NULL,
@@ -173,7 +181,8 @@ CREATE INDEX IF NOT EXISTS idx_database_users_server_id ON database_users(server
 
 -- 9. Virtual File Manager Filesystem Entries
 CREATE TABLE IF NOT EXISTS files (
-  path TEXT PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL UNIQUE,
   parent_dir TEXT NOT NULL,
   name TEXT NOT NULL,
   type TEXT NOT NULL CHECK (type IN ('dir', 'file', 'archive')),
@@ -189,15 +198,16 @@ CREATE INDEX IF NOT EXISTS idx_files_type ON files(type);
 
 -- 10. UFW Firewall Toggle State per Server
 CREATE TABLE IF NOT EXISTS firewall_states (
-  server_id TEXT PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL UNIQUE,
   enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
   FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
 );
 
 -- 11. UFW Firewall Rules
 CREATE TABLE IF NOT EXISTS firewall_rules (
-  id TEXT PRIMARY KEY,
-  server_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
   port TEXT NOT NULL,
   protocol TEXT NOT NULL CHECK (protocol IN ('TCP', 'UDP', 'ANY')),
   action TEXT NOT NULL CHECK (action IN ('ALLOW', 'DENY')),
@@ -210,8 +220,8 @@ CREATE INDEX IF NOT EXISTS idx_firewall_rules_server_id ON firewall_rules(server
 
 -- 12. Fail2ban Jails & Banned IPs
 CREATE TABLE IF NOT EXISTS fail2ban_jails (
-  id TEXT PRIMARY KEY,
-  server_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
   jail TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('active', 'inactive')),
   failed_attempts_24h INTEGER NOT NULL DEFAULT 0,
@@ -224,8 +234,8 @@ CREATE INDEX IF NOT EXISTS idx_fail2ban_server_id ON fail2ban_jails(server_id);
 
 -- 13. SSL / TLS Certificates
 CREATE TABLE IF NOT EXISTS ssl_certificates (
-  id TEXT PRIMARY KEY,
-  server_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
   domain TEXT NOT NULL,
   issuer TEXT NOT NULL,
   valid_from TEXT NOT NULL,
@@ -240,11 +250,11 @@ CREATE INDEX IF NOT EXISTS idx_ssl_server_id ON ssl_certificates(server_id);
 
 -- 14. Git Application Deployments
 CREATE TABLE IF NOT EXISTS deployments (
-  id TEXT PRIMARY KEY,
-  server_id TEXT NOT NULL,
-  website_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
+  website_id INTEGER NOT NULL,
   app_name TEXT NOT NULL,
-  framework TEXT NOT NULL CHECK (framework IN ('Laravel', 'Next.js', 'Node.js', 'PHP', 'Python')),
+  framework TEXT NOT NULL CHECK (framework IN ('Laravel', 'Next.js', 'Node.js', 'PHP', 'Python', 'Go')),
   repository TEXT NOT NULL,
   branch TEXT NOT NULL,
   commit_hash TEXT NOT NULL,
@@ -261,7 +271,8 @@ CREATE INDEX IF NOT EXISTS idx_deployments_server_id ON deployments(server_id);
 
 -- 15. Systemd Services
 CREATE TABLE IF NOT EXISTS services (
-  server_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
   name TEXT NOT NULL,
   display_name TEXT NOT NULL,
   category TEXT NOT NULL CHECK (category IN ('Web', 'Database', 'Cache', 'Container', 'Security', 'System')),
@@ -271,14 +282,14 @@ CREATE TABLE IF NOT EXISTS services (
   cpu_percent REAL NOT NULL DEFAULT 0,
   uptime TEXT NOT NULL,
   recent_logs_json TEXT NOT NULL DEFAULT '[]',
-  PRIMARY KEY (server_id, name),
+  UNIQUE (server_id, name),
   FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
 );
 
 -- 16. Scheduled Cron Jobs
 CREATE TABLE IF NOT EXISTS cron_jobs (
-  id TEXT PRIMARY KEY,
-  server_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
   name TEXT NOT NULL,
   expression TEXT NOT NULL,
   human_schedule TEXT NOT NULL,
@@ -294,8 +305,8 @@ CREATE INDEX IF NOT EXISTS idx_cron_jobs_server_id ON cron_jobs(server_id);
 
 -- 17. Backup Archives
 CREATE TABLE IF NOT EXISTS backups (
-  id TEXT PRIMARY KEY,
-  server_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
   name TEXT NOT NULL,
   backup_type TEXT NOT NULL CHECK (backup_type IN ('Full Server', 'Website', 'Database')),
   storage_location TEXT NOT NULL CHECK (storage_location IN ('Local Storage', 'S3-Compatible', 'SFTP Remote')),
@@ -310,8 +321,8 @@ CREATE INDEX IF NOT EXISTS idx_backups_server_id ON backups(server_id);
 
 -- 18. Infrastructure & Security Alerts
 CREATE TABLE IF NOT EXISTS alerts (
-  id TEXT PRIMARY KEY,
-  server_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
   server_name TEXT NOT NULL,
   severity TEXT NOT NULL CHECK (severity IN ('critical', 'warning', 'info')),
   category TEXT NOT NULL CHECK (category IN ('Resource', 'Service', 'Security', 'SSL', 'Backup')),
@@ -326,7 +337,7 @@ CREATE INDEX IF NOT EXISTS idx_alerts_acknowledged ON alerts(acknowledged);
 
 -- 19. Global Alert Thresholds (singleton row id = 1)
 CREATE TABLE IF NOT EXISTS alert_thresholds (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
+  id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id = 1),
   cpu_percent INTEGER NOT NULL,
   ram_percent INTEGER NOT NULL,
   disk_percent INTEGER NOT NULL,
@@ -338,7 +349,7 @@ CREATE TABLE IF NOT EXISTS alert_thresholds (
 
 -- 20. API Tokens (stores SHA-256 digest of raw token; prefix only shown in UI)
 CREATE TABLE IF NOT EXISTS api_tokens (
-  id TEXT PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   prefix TEXT NOT NULL,
   token_hash TEXT,
@@ -350,10 +361,10 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 
 -- 21. Immutable Control Plane Audit Trail
 CREATE TABLE IF NOT EXISTS audit_logs (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER,
   user_email TEXT NOT NULL,
-  server_id TEXT NOT NULL,
+  server_id INTEGER NOT NULL,
   server_name TEXT NOT NULL,
   action TEXT NOT NULL,
   resource TEXT NOT NULL,

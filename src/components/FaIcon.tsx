@@ -85,6 +85,7 @@ import {
 import {
   faDocker,
   faGitAlt,
+  faGolang,
   faLinux,
   faNodeJs,
   faPhp,
@@ -141,6 +142,7 @@ library.add(
   faGear,
   faGitAlt,
   faGlobe,
+  faGolang,
   faHardDrive,
   faHeartPulse,
   faHouse,

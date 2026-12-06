@@ -159,6 +159,30 @@ test('generateNginxVhostConfig produces valid Nginx configuration accepted by sy
   });
   assert.equal(validateNginxConfigSyntax(proxyVhost).valid, true);
   assert.match(proxyVhost, /proxy_pass http:\/\/127\.0\.0\.1:4000;/);
+
+  const nodeVhost = generateNginxVhostConfig({
+    domain: 'node.example.com',
+    documentRoot: '/www/wwwroot/node.example.com',
+    language: 'nodejs',
+    phpVersion: 'None (Node.js Proxy)',
+    sitePreset: 'Express / Fastify',
+    sslEnabled: true,
+  });
+  assert.equal(validateNginxConfigSyntax(nodeVhost).valid, true);
+  assert.match(nodeVhost, /proxy_pass http:\/\/127\.0\.0\.1:3001;/);
+  assert.match(nodeVhost, /proxy_set_header Upgrade \$http_upgrade;/);
+
+  const goVhost = generateNginxVhostConfig({
+    domain: 'edge.example.com',
+    documentRoot: '/www/wwwroot/edge.example.com',
+    language: 'go',
+    phpVersion: 'None (Go Proxy)',
+    sitePreset: 'Go Gin / Fiber',
+    sslEnabled: true,
+  });
+  assert.equal(validateNginxConfigSyntax(goVhost).valid, true);
+  assert.match(goVhost, /proxy_pass http:\/\/127\.0\.0\.1:8080;/);
+  assert.match(goVhost, /proxy_set_header Upgrade \$http_upgrade;/);
 });
 
 test('validateNginxConfigSyntax catches missing semicolons and unclosed braces', () => {

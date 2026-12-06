@@ -25,6 +25,7 @@ import type {
   UserRole,
   WebServerEngine,
   Website,
+  WebsiteLanguage,
 } from '../src/types/nexus.ts';
 import {
   generateNginxVhostConfig,
@@ -83,7 +84,31 @@ function getEnvPasscode(): string {
   return (process.env.NEXUS_ADMIN_PASSCODE ?? '').trim();
 }
 
-function getServerNameById(serverId: string): string {
+function parseNumericId(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+  }
+  const str = String(raw ?? '').trim();
+  if (!/^\d+$/.test(str)) return null;
+  const num = Number(str);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+}
+
+function resolveServerId(preferredId?: string | number | null): number {
+  const numeric = parseNumericId(preferredId);
+  if (numeric !== null) {
+    const exists = db.prepare('SELECT id FROM servers WHERE id = ? LIMIT 1').get(numeric) as
+      | { id: number }
+      | undefined;
+    if (exists) return Number(exists.id);
+  }
+  const firstRow = db
+    .prepare('SELECT id FROM servers ORDER BY sort_order ASC, id ASC LIMIT 1')
+    .get() as { id?: number } | undefined;
+  return firstRow?.id ? Number(firstRow.id) : 1;
+}
+
+function getServerNameById(serverId: number): string {
   const row = db
     .prepare('SELECT name FROM servers WHERE id = ?')
     .get(serverId) as { name?: string } | undefined;
@@ -95,21 +120,20 @@ function appendAudit(
   action: string,
   resource: string,
   details: string,
-  serverId = 'srv-prod-01',
+  serverId?: string | number | null,
   severity: AuditLogEntry['severity'] = 'info',
   ipAddress = '127.0.0.1',
 ): void {
-  const serverName = getServerNameById(serverId);
-  const id = `aud-${Date.now()}-${crypto.randomInt(100, 999)}`;
+  const resolvedServerId = resolveServerId(serverId);
+  const serverName = getServerNameById(resolvedServerId);
   db.prepare(`
     INSERT INTO audit_logs (
-      id, user_id, user_email, server_id, server_name, action, resource, details, severity, ip_address, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      user_id, user_email, server_id, server_name, action, resource, details, severity, ip_address, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    id,
-    actor ? String(actor.id) : 'system',
+    actor ? Number(actor.id) : null,
     actor?.email ?? 'system@nexuspanel.io',
-    serverId,
+    resolvedServerId,
     serverName,
     action,
     resource,
@@ -468,7 +492,7 @@ export function setupInitialAdmin(payload: {
       'AUTH_INITIAL_SETUP',
       user.email,
       `Configured initial administrator credentials (${user.role})`,
-      'srv-prod-01',
+      null,
       'info',
       ip,
     );
@@ -545,7 +569,7 @@ export function loginUser(payload: {
     'AUTH_LOGIN',
     user.email,
     `Authenticated session (${user.role})`,
-    'srv-prod-01',
+    null,
     'info',
     ip,
   );
@@ -623,7 +647,7 @@ export function logoutSession(
       'AUTH_LOGOUT',
       resolvedActor.email,
       'Signed out of NEXUS Panel session',
-      'srv-prod-01',
+      null,
       'info',
       ipAddress,
     );
@@ -640,7 +664,7 @@ export function toggle2fa(actor: UserAccount, enabled: boolean, ipAddress: strin
     'SECURITY_2FA_UPDATE',
     updated.email,
     `${enabled ? 'Enabled' : 'Disabled'} Two-Factor Authentication`,
-    'srv-prod-01',
+    null,
     'info',
     ipAddress,
   );
@@ -649,70 +673,70 @@ export function toggle2fa(actor: UserAccount, enabled: boolean, ipAddress: strin
 
 /* --- State & Telemetry --- */
 export function getAppState(currentUser: UserAccount): AppStatePayload {
-  const servers = (db.prepare('SELECT * FROM servers ORDER BY sort_order ASC, rowid ASC').all() as DbRow[])
+  const servers = (db.prepare('SELECT * FROM servers ORDER BY sort_order ASC, id ASC').all() as DbRow[])
     .map(mapServerRow)
     .map(getLiveServerOverlay);
 
-  const websites = (db.prepare('SELECT * FROM websites ORDER BY rowid DESC').all() as DbRow[]).map(
+  const websites = (db.prepare('SELECT * FROM websites ORDER BY id DESC').all() as DbRow[]).map(
     mapWebsiteRow,
   );
   const phpVersions = (db.prepare('SELECT * FROM php_versions ORDER BY version DESC').all() as DbRow[]).map(
     mapPhpVersionRow,
   );
   const runtimeProcesses = (
-    db.prepare('SELECT * FROM runtime_processes ORDER BY rowid ASC').all() as DbRow[]
+    db.prepare('SELECT * FROM runtime_processes ORDER BY id ASC').all() as DbRow[]
   ).map(mapRuntimeProcessRow);
-  const databases = (db.prepare('SELECT * FROM databases ORDER BY rowid DESC').all() as DbRow[]).map(
+  const databases = (db.prepare('SELECT * FROM databases ORDER BY id DESC').all() as DbRow[]).map(
     mapDatabaseRow,
   );
   const databaseUsers = (
-    db.prepare('SELECT * FROM database_users ORDER BY rowid DESC').all() as DbRow[]
+    db.prepare('SELECT * FROM database_users ORDER BY id DESC').all() as DbRow[]
   ).map(mapDatabaseUserRow);
   const firewallRules = (
-    db.prepare('SELECT * FROM firewall_rules ORDER BY rowid ASC').all() as DbRow[]
+    db.prepare('SELECT * FROM firewall_rules ORDER BY id ASC').all() as DbRow[]
   ).map(mapFirewallRuleRow);
 
   const firewallEnabled: Record<string, boolean> = {};
   const fwRows = db.prepare('SELECT server_id, enabled FROM firewall_states').all() as {
-    server_id: string;
+    server_id: number;
     enabled: number;
   }[];
   for (const fw of fwRows) {
-    firewallEnabled[fw.server_id] = Boolean(fw.enabled);
+    firewallEnabled[String(fw.server_id)] = Boolean(fw.enabled);
   }
 
   const fail2banJails = (
-    db.prepare('SELECT * FROM fail2ban_jails ORDER BY rowid ASC').all() as DbRow[]
+    db.prepare('SELECT * FROM fail2ban_jails ORDER BY id ASC').all() as DbRow[]
   ).map(mapFail2banRow);
   const sslCertificates = (
-    db.prepare('SELECT * FROM ssl_certificates ORDER BY rowid DESC').all() as DbRow[]
+    db.prepare('SELECT * FROM ssl_certificates ORDER BY id DESC').all() as DbRow[]
   ).map(mapSslCertRow);
   const deployments = (
-    db.prepare('SELECT * FROM deployments ORDER BY rowid DESC').all() as DbRow[]
+    db.prepare('SELECT * FROM deployments ORDER BY id DESC').all() as DbRow[]
   ).map(mapDeploymentRow);
-  const services = (db.prepare('SELECT * FROM services ORDER BY rowid ASC').all() as DbRow[]).map(
+  const services = (db.prepare('SELECT * FROM services ORDER BY id ASC').all() as DbRow[]).map(
     mapServiceRow,
   );
-  const cronJobs = (db.prepare('SELECT * FROM cron_jobs ORDER BY rowid DESC').all() as DbRow[]).map(
+  const cronJobs = (db.prepare('SELECT * FROM cron_jobs ORDER BY id DESC').all() as DbRow[]).map(
     mapCronJobRow,
   );
-  const backups = (db.prepare('SELECT * FROM backups ORDER BY rowid DESC').all() as DbRow[]).map(
+  const backups = (db.prepare('SELECT * FROM backups ORDER BY id DESC').all() as DbRow[]).map(
     mapBackupRow,
   );
-  const alerts = (db.prepare('SELECT * FROM alerts ORDER BY rowid DESC').all() as DbRow[]).map(
+  const alerts = (db.prepare('SELECT * FROM alerts ORDER BY id DESC').all() as DbRow[]).map(
     mapAlertRow,
   );
   const alertThresholds = mapThresholdsRow(
     db.prepare('SELECT * FROM alert_thresholds WHERE id = 1').get() as DbRow | undefined,
   );
-  const users = (db.prepare('SELECT * FROM users ORDER BY rowid ASC').all() as DbRow[]).map(
+  const users = (db.prepare('SELECT * FROM users ORDER BY id ASC').all() as DbRow[]).map(
     mapUserRow,
   );
-  const apiTokens = (db.prepare('SELECT * FROM api_tokens ORDER BY rowid DESC').all() as DbRow[]).map(
+  const apiTokens = (db.prepare('SELECT * FROM api_tokens ORDER BY id DESC').all() as DbRow[]).map(
     mapApiTokenRow,
   );
   const auditLogs = (
-    db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC, rowid DESC LIMIT 200').all() as DbRow[]
+    db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC, id DESC LIMIT 200').all() as DbRow[]
   ).map(mapAuditLogRow);
 
   return {
@@ -743,9 +767,10 @@ export function getTelemetry(
   serverId: string,
   range: TimeRange,
 ): { server: ServerNode; series: MetricSample[] } {
+  const numericServerId = resolveServerId(serverId);
   const row =
-    (db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as DbRow | undefined) ??
-    (db.prepare('SELECT * FROM servers ORDER BY sort_order ASC, rowid ASC LIMIT 1').get() as DbRow);
+    (db.prepare('SELECT * FROM servers WHERE id = ?').get(numericServerId) as DbRow | undefined) ??
+    (db.prepare('SELECT * FROM servers ORDER BY sort_order ASC, id ASC LIMIT 1').get() as DbRow);
   const liveServer = getLiveServerOverlay(mapServerRow(row));
   return {
     server: liveServer,
@@ -775,11 +800,10 @@ export function addServer(
     return { error: ipCheck.error };
   }
 
-  const id = `srv-${Date.now().toString(36)}`;
   const enrollmentToken = `nxp_enroll_${crypto.randomBytes(8).toString('hex')}`;
   const cleanIp = payload.ipAddress.trim();
   const newServer: ServerNode = {
-    id,
+    id: '0',
     name: payload.name.trim(),
     hostname: payload.hostname.trim(),
     ipAddress: cleanIp,
@@ -838,17 +862,16 @@ export function addServer(
     const maxOrderRow = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM servers').get() as {
       m: number;
     };
-    db.prepare(`
+    const insertRes = db.prepare(`
       INSERT INTO servers (
-        id, name, hostname, ip_address, public_ip, os, kernel_version, architecture,
+        name, hostname, ip_address, public_ip, os, kernel_version, architecture,
         cpu_model, cpu_cores, ram_total_gb, ram_used_gb, swap_total_gb, swap_used_gb,
         disk_total_gb, disk_used_gb, cpu_usage, load_avg_1, load_avg_5, load_avg_15,
         network_in_mbps, network_out_mbps, uptime_seconds, process_count, temperature_celsius,
         status, agent_status, agent_version, enrollment_token, server_group, tags_json,
         region, last_seen_at, is_live_host, partitions_json, interfaces_json, sort_order
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
     `).run(
-      newServer.id,
       newServer.name,
       newServer.hostname,
       newServer.ipAddress,
@@ -885,18 +908,21 @@ export function addServer(
       maxOrderRow.m + 1,
     );
 
-    db.prepare('INSERT INTO firewall_states (server_id, enabled) VALUES (?, 1)').run(id);
+    const numericServerId = Number(insertRes.lastInsertRowid);
+    newServer.id = String(numericServerId);
+
+    db.prepare('INSERT INTO firewall_states (server_id, enabled) VALUES (?, 1)').run(numericServerId);
     db.prepare(`
-      INSERT INTO firewall_rules (id, server_id, port, protocol, action, source_ip, comment, protected)
-      VALUES (?, ?, '22', 'TCP', 'ALLOW', '0.0.0.0/0', 'Default SSH access', 1)
-    `).run(`fw-${Date.now().toString(36)}`, id);
+      INSERT INTO firewall_rules (server_id, port, protocol, action, source_ip, comment, protected)
+      VALUES (?, '22', 'TCP', 'ALLOW', '0.0.0.0/0', 'Default SSH access', 1)
+    `).run(numericServerId);
 
     appendAudit(
       actor,
       'SERVER_REGISTER',
       newServer.name,
       `Registered VPS ${newServer.ipAddress} with pending agent enrollment`,
-      id,
+      numericServerId,
       'info',
       ipAddress,
     );
@@ -910,12 +936,14 @@ export function addServer(
 }
 
 export function enrollServer(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM servers WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM servers WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const srv = mapServerRow(row);
   db.prepare(
     "UPDATE servers SET agent_status = 'connected', status = 'online', last_seen_at = ? WHERE id = ?",
-  ).run(new Date().toISOString(), id);
+  ).run(new Date().toISOString(), numericId);
   appendAudit(
     actor,
     'AGENT_ENROLLED',
@@ -929,7 +957,9 @@ export function enrollServer(actor: UserAccount, id: string, ipAddress: string):
 }
 
 export function healthCheckServer(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM servers WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM servers WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const srv = mapServerRow(row);
   const nextAgentStatus = srv.agentStatus === 'pending' ? 'connected' : srv.agentStatus;
@@ -943,7 +973,7 @@ export function healthCheckServer(actor: UserAccount, id: string, ipAddress: str
     nextAgentStatus,
     nextStatus,
     new Date().toISOString(),
-    id,
+    numericId,
   );
   appendAudit(
     actor,
@@ -958,11 +988,13 @@ export function healthCheckServer(actor: UserAccount, id: string, ipAddress: str
 }
 
 export function toggleServerConnection(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM servers WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM servers WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const srv = mapServerRow(row);
   if (srv.agentStatus === 'connected') {
-    db.prepare("UPDATE servers SET agent_status = 'disconnected', status = 'offline' WHERE id = ?").run(id);
+    db.prepare("UPDATE servers SET agent_status = 'disconnected', status = 'offline' WHERE id = ?").run(numericId);
     appendAudit(
       actor,
       'SERVER_DISCONNECT',
@@ -975,7 +1007,7 @@ export function toggleServerConnection(actor: UserAccount, id: string, ipAddress
   } else {
     db.prepare(
       "UPDATE servers SET agent_status = 'connected', status = 'online', last_seen_at = ? WHERE id = ?",
-    ).run(new Date().toISOString(), id);
+    ).run(new Date().toISOString(), numericId);
     appendAudit(
       actor,
       'SERVER_CONNECT',
@@ -990,16 +1022,18 @@ export function toggleServerConnection(actor: UserAccount, id: string, ipAddress
 }
 
 export function removeServer(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM servers WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM servers WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const removed = mapServerRow(row);
-  db.prepare('DELETE FROM servers WHERE id = ?').run(id);
+  db.prepare('DELETE FROM servers WHERE id = ?').run(numericId);
   appendAudit(
     actor,
     'SERVER_REMOVE',
     removed.name,
     `Removed server ${removed.ipAddress} from control plane`,
-    removed.id,
+    null,
     'high-risk',
     ipAddress,
   );
@@ -1008,10 +1042,12 @@ export function removeServer(actor: UserAccount, id: string, ipAddress: string):
 
 /* --- Alerts & Services --- */
 export function ackAlert(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM alerts WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM alerts WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const alert = mapAlertRow(row);
-  db.prepare('UPDATE alerts SET acknowledged = 1 WHERE id = ?').run(id);
+  db.prepare('UPDATE alerts SET acknowledged = 1 WHERE id = ?').run(numericId);
   appendAudit(
     actor,
     'ALERT_ACK',
@@ -1031,10 +1067,11 @@ export function serviceAction(
   action: 'start' | 'stop' | 'restart' | 'reload' | 'toggle-boot',
   ipAddress: string,
 ): SystemService | null {
+  const numericServerId = resolveServerId(serverId);
   const row =
     (db
       .prepare('SELECT * FROM services WHERE name = ? AND server_id = ? LIMIT 1')
-      .get(name, serverId) as DbRow | undefined) ??
+      .get(name, numericServerId) as DbRow | undefined) ??
     (db.prepare('SELECT * FROM services WHERE name = ? LIMIT 1').get(name) as DbRow | undefined);
   if (!row) return null;
 
@@ -1043,7 +1080,7 @@ export function serviceAction(
     svc.enabledOnBoot = !svc.enabledOnBoot;
     db.prepare('UPDATE services SET enabled_on_boot = ? WHERE server_id = ? AND name = ?').run(
       svc.enabledOnBoot ? 1 : 0,
-      svc.serverId,
+      Number(svc.serverId),
       svc.name,
     );
     appendAudit(
@@ -1080,7 +1117,7 @@ export function serviceAction(
     svc.cpuPercent,
     svc.uptime,
     JSON.stringify(svc.recentLogs),
-    svc.serverId,
+    Number(svc.serverId),
     svc.name,
   );
 
@@ -1107,12 +1144,20 @@ export function createWebsite(
     documentRoot: string;
     description: string;
     webServer: WebServerEngine;
+    language?: WebsiteLanguage;
+    runtimeVersion?: string;
+    appPort?: number | null;
+    startCommand?: string | null;
     phpVersion: string;
     sitePreset:
       | 'Standard Web'
       | 'Laravel / Symfony'
       | 'WordPress'
       | 'SPA (React / Vue)'
+      | 'Express / Fastify'
+      | 'Next.js SSR'
+      | 'Go Gin / Fiber'
+      | 'Go Standard HTTP'
       | 'Reverse Proxy';
     proxyTarget?: string;
     sslEnabled: boolean;
@@ -1164,16 +1209,61 @@ export function createWebsite(
 
   const cleanDescription = String(payload.description ?? '').trim();
   const engine: WebServerEngine = payload.webServer || 'Nginx';
-  const php = String(payload.phpVersion || '8.4');
-  const preset = payload.sitePreset || 'Standard Web';
-  const cleanProxyTarget = String(payload.proxyTarget || 'http://127.0.0.1:3001').trim();
-  const ssl = Boolean(payload.sslEnabled);
 
-  const serverRow =
-    (db.prepare('SELECT * FROM servers WHERE id = ?').get(String(payload.serverId || 'srv-prod-01')) as
-      | DbRow
-      | undefined) ??
-    (db.prepare('SELECT * FROM servers ORDER BY sort_order ASC, rowid ASC LIMIT 1').get() as DbRow);
+  const lang: WebsiteLanguage =
+    payload.language === 'php' || payload.language === 'nodejs' || payload.language === 'go'
+      ? payload.language
+      : String(payload.phpVersion ?? '').toLowerCase().includes('go')
+        ? 'go'
+        : String(payload.phpVersion ?? '').startsWith('None')
+          ? 'nodejs'
+          : 'php';
+
+  let runtimeVersion = '';
+  let php = '';
+  let preset = payload.sitePreset;
+  let appPort: number | null = null;
+  let startCommand: string | null = null;
+  let cleanProxyTarget = '';
+
+  if (lang === 'nodejs' || lang === 'go') {
+    const defaultVer = lang === 'nodejs' ? '22 LTS' : '1.24';
+    const defaultPort = lang === 'nodejs' ? 3001 : 8080;
+    const defaultCmd = lang === 'nodejs' ? 'npm start' : './main';
+    const defaultPreset = lang === 'nodejs' ? 'Express / Fastify' : 'Go Gin / Fiber';
+
+    runtimeVersion = String(payload.runtimeVersion || defaultVer).trim();
+    php = lang === 'nodejs' ? 'None (Node.js Proxy)' : 'None (Go Proxy)';
+    preset = preset || defaultPreset;
+
+    const rawPort =
+      payload.appPort !== undefined && payload.appPort !== null
+        ? Number(payload.appPort)
+        : defaultPort;
+    if (!Number.isInteger(rawPort) || rawPort < 1 || rawPort > 65535) {
+      return { error: 'Application listen port must be an integer between 1 and 65535.' };
+    }
+    appPort = rawPort;
+    startCommand = String(payload.startCommand ?? '').trim() || defaultCmd;
+    cleanProxyTarget = String(payload.proxyTarget || `http://127.0.0.1:${appPort}`).trim();
+    if (!/^https?:\/\/.+/.test(cleanProxyTarget)) {
+      return { error: 'Upstream proxy URL must start with http:// or https://.' };
+    }
+  } else {
+    runtimeVersion = String(payload.runtimeVersion || payload.phpVersion || '8.4').trim();
+    php = runtimeVersion;
+    preset = preset || 'Standard Web';
+    if (preset === 'Reverse Proxy') {
+      cleanProxyTarget = String(payload.proxyTarget || 'http://127.0.0.1:3001').trim();
+      if (!/^https?:\/\/.+/.test(cleanProxyTarget)) {
+        return { error: 'Upstream proxy URL must start with http:// or https://.' };
+      }
+    }
+  }
+
+  const ssl = Boolean(payload.sslEnabled);
+  const resolvedServerId = resolveServerId(payload.serverId);
+  const serverRow = db.prepare('SELECT * FROM servers WHERE id = ?').get(resolvedServerId) as DbRow;
   const srv = mapServerRow(serverRow);
 
   let createdDbName: string | null = null;
@@ -1194,7 +1284,7 @@ export function createWebsite(
       return { error: 'Database password must be at least 8 characters.' };
     }
     dbInstanceToCreate = {
-      id: `db-${Date.now().toString(36)}`,
+      id: '0',
       serverId: srv.id,
       name: dbName,
       engine: dbEngine,
@@ -1209,7 +1299,7 @@ export function createWebsite(
     };
     dbUserToCreate = {
       user: {
-        id: `dbu-${Date.now().toString(36)}`,
+        id: '0',
         serverId: srv.id,
         username: dbUser,
         engine: dbEngine,
@@ -1238,7 +1328,7 @@ export function createWebsite(
   }
 
   const site: Website = {
-    id: `site-${Date.now().toString(36)}`,
+    id: '0',
     serverId: srv.id,
     domain: cleanDomain,
     aliases: cleanAliases,
@@ -1246,10 +1336,13 @@ export function createWebsite(
     documentRoot: root,
     description: cleanDescription || undefined,
     webServer: engine,
+    language: lang,
+    runtimeVersion,
+    appPort,
+    startCommand,
     phpVersion: php,
     sitePreset: preset,
-    proxyTarget:
-      php.startsWith('None') || preset === 'Reverse Proxy' ? cleanProxyTarget : undefined,
+    proxyTarget: cleanProxyTarget || undefined,
     sslEnabled: ssl,
     sslExpiryDays: ssl ? 90 : null,
     ftpAccount: createdFtp,
@@ -1262,12 +1355,13 @@ export function createWebsite(
       aliases: cleanAliases,
       ports,
       documentRoot: root,
+      language: lang,
       phpVersion: php,
       sslEnabled: ssl,
       forceHttps: payload.forceHttps !== false,
       enableLogs: payload.enableLogs !== false,
       sitePreset: preset,
-      proxyTarget: cleanProxyTarget,
+      proxyTarget: cleanProxyTarget || undefined,
     }),
     redirects: [],
     accessLogs: [
@@ -1281,11 +1375,10 @@ export function createWebsite(
   try {
     if (dbInstanceToCreate) {
       db.prepare(`
-        INSERT INTO databases (id, server_id, name, engine, version, size_mb, tables_count, charset, port, host, status, last_backup_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO databases (server_id, name, engine, version, size_mb, tables_count, charset, port, host, status, last_backup_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        dbInstanceToCreate.id,
-        dbInstanceToCreate.serverId,
+        resolvedServerId,
         dbInstanceToCreate.name,
         dbInstanceToCreate.engine,
         dbInstanceToCreate.version,
@@ -1300,11 +1393,10 @@ export function createWebsite(
     }
     if (dbUserToCreate) {
       db.prepare(`
-        INSERT INTO database_users (id, server_id, username, engine, host_scope, password_hash, privileges_json, databases_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO database_users (server_id, username, engine, host_scope, password_hash, privileges_json, databases_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
       `).run(
-        dbUserToCreate.user.id,
-        dbUserToCreate.user.serverId,
+        resolvedServerId,
         dbUserToCreate.user.username,
         dbUserToCreate.user.engine,
         dbUserToCreate.user.hostScope,
@@ -1314,22 +1406,26 @@ export function createWebsite(
       );
     }
 
-    db.prepare(`
+    const insertSiteRes = db.prepare(`
       INSERT INTO websites (
-        id, server_id, domain, aliases_json, ports_json, document_root, description,
-        web_server, php_version, site_preset, proxy_target, ssl_enabled, ssl_expiry_days,
-        ftp_account_json, database_name, status, requests_per_min, bandwidth_mb_today,
-        vhost_config, redirects_json, access_logs_json, error_logs_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        server_id, domain, aliases_json, ports_json, document_root, description,
+        web_server, language, runtime_version, app_port, start_command, php_version,
+        site_preset, proxy_target, ssl_enabled, ssl_expiry_days, ftp_account_json,
+        database_name, status, requests_per_min, bandwidth_mb_today, vhost_config,
+        redirects_json, access_logs_json, error_logs_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      site.id,
-      site.serverId,
+      resolvedServerId,
       site.domain,
       JSON.stringify(site.aliases),
       JSON.stringify(site.ports ?? [80]),
       site.documentRoot,
       site.description ?? null,
       site.webServer,
+      site.language,
+      site.runtimeVersion ?? null,
+      site.appPort ?? null,
+      site.startCommand ?? null,
       site.phpVersion,
       site.sitePreset ?? null,
       site.proxyTarget ?? null,
@@ -1346,6 +1442,7 @@ export function createWebsite(
       JSON.stringify(site.errorLogs),
       site.createdAt,
     );
+    site.id = String(insertSiteRes.lastInsertRowid);
 
     const scaffoldRoot = getWebsiteProjectRoot(root);
     ensureDirectoryScaffoldDb(scaffoldRoot);
@@ -1355,32 +1452,87 @@ export function createWebsite(
       .prepare('SELECT COUNT(*) AS count FROM files WHERE parent_dir = ?')
       .get(root) as { count: number };
     if (existingCount.count === 0) {
-      const entryFileName =
-        php.startsWith('Static') || php.startsWith('None') ? 'index.html' : 'index.php';
-      const starterContent =
-        entryFileName === 'index.php'
-          ? `<?php\necho "Welcome to ${cleanDomain}";\n`
-          : `<!doctype html>\n<html>\n  <head><title>${cleanDomain}</title></head>\n  <body><h1>${cleanDomain} is live</h1></body>\n</html>\n`;
-      db.prepare(`
+      const insertStarterFile = db.prepare(`
         INSERT OR IGNORE INTO files (path, parent_dir, name, type, size_bytes, permissions, owner, modified_at, content, original_dir)
         VALUES (?, ?, ?, 'file', ?, '0644', 'www-data:www-data', ?, ?, NULL)
-      `).run(
-        joinPosixPath(root, entryFileName),
-        root,
-        entryFileName,
-        byteLength(starterContent),
-        formatNowTimestamp(),
-        starterContent,
-      );
+      `);
+      const nowStamp = formatNowTimestamp();
+
+      if (lang === 'nodejs') {
+        const portVal = appPort ?? 3001;
+        const pkgContent = JSON.stringify(
+          {
+            name: sanitizeIdentifierFromDomain(pathSlug),
+            version: '1.0.0',
+            private: true,
+            scripts: {
+              start: startCommand || 'node server.js',
+            },
+          },
+          null,
+          2,
+        );
+        const serverJsContent = `import http from 'node:http';\n\nconst port = Number(process.env.PORT || ${portVal});\nconst server = http.createServer((_req, res) => {\n  res.writeHead(200, { 'Content-Type': 'application/json' });\n  res.end(JSON.stringify({ service: '${cleanDomain}', runtime: 'Node.js ${runtimeVersion}', status: 'ok' }));\n});\n\nserver.listen(port, '127.0.0.1', () => {\n  console.log('${cleanDomain} listening on :' + port);\n});\n`;
+        insertStarterFile.run(
+          joinPosixPath(root, 'package.json'),
+          root,
+          'package.json',
+          byteLength(pkgContent),
+          nowStamp,
+          pkgContent,
+        );
+        insertStarterFile.run(
+          joinPosixPath(root, 'server.js'),
+          root,
+          'server.js',
+          byteLength(serverJsContent),
+          nowStamp,
+          serverJsContent,
+        );
+      } else if (lang === 'go') {
+        const portVal = appPort ?? 8080;
+        const goVerClean = runtimeVersion.replace(/[^0-9.]/g, '') || '1.24';
+        const goModContent = `module ${cleanDomain}\n\ngo ${goVerClean}\n`;
+        const mainGoContent = `package main\n\nimport (\n\t"fmt"\n\t"log"\n\t"net/http"\n)\n\nfunc main() {\n\thttp.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {\n\t\tfmt.Fprintf(w, "${cleanDomain} running on Go ${goVerClean}\\n")\n\t})\n\tlog.Fatal(http.ListenAndServe("127.0.0.1:${portVal}", nil))\n}\n`;
+        insertStarterFile.run(
+          joinPosixPath(root, 'go.mod'),
+          root,
+          'go.mod',
+          byteLength(goModContent),
+          nowStamp,
+          goModContent,
+        );
+        insertStarterFile.run(
+          joinPosixPath(root, 'main.go'),
+          root,
+          'main.go',
+          byteLength(mainGoContent),
+          nowStamp,
+          mainGoContent,
+        );
+      } else {
+        const entryFileName = php.startsWith('Static') ? 'index.html' : 'index.php';
+        const starterContent =
+          entryFileName === 'index.php'
+            ? `<?php\necho "Welcome to ${cleanDomain}";\n`
+            : `<!doctype html>\n<html>\n  <head><title>${cleanDomain}</title></head>\n  <body><h1>${cleanDomain} is live</h1></body>\n</html>\n`;
+        insertStarterFile.run(
+          joinPosixPath(root, entryFileName),
+          root,
+          entryFileName,
+          byteLength(starterContent),
+          nowStamp,
+          starterContent,
+        );
+      }
     }
 
     if (ssl) {
       db.prepare(`
-        INSERT INTO ssl_certificates (id, server_id, domain, issuer, valid_from, valid_until, days_remaining, auto_renew, status, key_type)
-        VALUES (?, ?, ?, ?, ?, ?, 90, 1, 'valid', 'ECDSA P-256')
+        INSERT INTO ssl_certificates (server_id, domain, issuer, valid_from, valid_until, days_remaining, auto_renew, status, key_type)
+        VALUES (?, ?, ?, ?, ?, 90, 1, 'valid', 'ECDSA P-256')
       `).run(
-        `ssl-${Date.now().toString(36)}`,
-        site.serverId,
+        resolvedServerId,
         cleanDomain,
         "Let's Encrypt E6",
         new Date().toISOString().slice(0, 10),
@@ -1388,12 +1540,19 @@ export function createWebsite(
       );
     }
 
+    const runtimeLabel =
+      lang === 'nodejs'
+        ? `Node.js ${runtimeVersion} (:${appPort})`
+        : lang === 'go'
+          ? `Go ${runtimeVersion} (:${appPort})`
+          : `PHP ${runtimeVersion}`;
+
     appendAudit(
       actor,
       'WEBSITE_CREATE',
       cleanDomain,
-      `Provisioned ${engine} vhost at ${root} (${php}${createdDbName ? `, db: ${createdDbName}` : ''}${createdFtp ? `, ftp: ${createdFtp.username}` : ''})`,
-      site.serverId,
+      `Provisioned ${engine} vhost at ${root} (${runtimeLabel}${createdDbName ? `, db: ${createdDbName}` : ''}${createdFtp ? `, ftp: ${createdFtp.username}` : ''})`,
+      resolvedServerId,
       'info',
       ipAddress,
     );
@@ -1411,13 +1570,19 @@ export function updateWebsite(
   id: string,
   patch: {
     vhostConfig?: string;
+    language?: WebsiteLanguage;
+    runtimeVersion?: string;
+    appPort?: number | null;
+    startCommand?: string | null;
     phpVersion?: string;
     status?: 'active' | 'suspended';
     redirect?: { sourcePath: string; targetUrl: string; statusCode: 301 | 302 };
   },
   ipAddress: string,
 ): { error?: string } {
-  const row = db.prepare('SELECT * FROM websites WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return { error: 'Website not found.' };
+  const row = db.prepare('SELECT * FROM websites WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return { error: 'Website not found.' };
   const site = mapWebsiteRow(row);
 
@@ -1425,6 +1590,18 @@ export function updateWebsite(
     const check = validateNginxConfigSyntax(patch.vhostConfig);
     if (!check.valid) return { error: check.errors[0] };
     site.vhostConfig = patch.vhostConfig;
+  }
+  if (patch.language === 'php' || patch.language === 'nodejs' || patch.language === 'go') {
+    site.language = patch.language;
+  }
+  if (typeof patch.runtimeVersion === 'string') {
+    site.runtimeVersion = patch.runtimeVersion;
+  }
+  if (patch.appPort !== undefined) {
+    site.appPort = patch.appPort;
+  }
+  if (patch.startCommand !== undefined) {
+    site.startCommand = patch.startCommand;
   }
   if (typeof patch.phpVersion === 'string') {
     site.phpVersion = patch.phpVersion;
@@ -1442,8 +1619,20 @@ export function updateWebsite(
   }
 
   db.prepare(
-    'UPDATE websites SET vhost_config = ?, php_version = ?, status = ?, redirects_json = ? WHERE id = ?',
-  ).run(site.vhostConfig, site.phpVersion, site.status, JSON.stringify(site.redirects), id);
+    `UPDATE websites
+     SET vhost_config = ?, language = ?, runtime_version = ?, app_port = ?, start_command = ?, php_version = ?, status = ?, redirects_json = ?
+     WHERE id = ?`,
+  ).run(
+    site.vhostConfig,
+    site.language,
+    site.runtimeVersion ?? null,
+    site.appPort ?? null,
+    site.startCommand ?? null,
+    site.phpVersion,
+    site.status,
+    JSON.stringify(site.redirects),
+    numericId,
+  );
 
   appendAudit(
     actor,
@@ -1458,10 +1647,12 @@ export function updateWebsite(
 }
 
 export function deleteWebsite(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM websites WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM websites WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const removed = mapWebsiteRow(row);
-  db.prepare('DELETE FROM websites WHERE id = ?').run(id);
+  db.prepare('DELETE FROM websites WHERE id = ?').run(numericId);
   appendAudit(
     actor,
     'WEBSITE_DELETE',
@@ -1513,7 +1704,7 @@ export function phpAction(
       'PHP_INSTALL',
       `PHP ${php.version}`,
       `Installed PHP ${php.version} and PHP-FPM service`,
-      'srv-prod-01',
+      null,
       'info',
       ipAddress,
     );
@@ -1529,7 +1720,7 @@ export function phpAction(
       'PHP_REMOVE',
       `PHP ${php.version}`,
       `Removed PHP ${php.version} packages`,
-      'srv-prod-01',
+      null,
       'warning',
       ipAddress,
     );
@@ -1544,7 +1735,7 @@ export function phpAction(
       'PHP_FPM_TOGGLE',
       `php${php.version}-fpm`,
       `Changed PHP-FPM status to ${php.fpmStatus}`,
-      'srv-prod-01',
+      null,
       'info',
       ipAddress,
     );
@@ -1555,7 +1746,7 @@ export function phpAction(
       'PHP_FPM_RELOAD',
       `php${php.version}-fpm`,
       `Gracefully reloaded PHP ${php.version}-FPM master pool`,
-      'srv-prod-01',
+      null,
       'info',
       ipAddress,
     );
@@ -1572,7 +1763,7 @@ export function phpAction(
       'PHP_EXT_TOGGLE',
       `php${php.version}-${ext.name}`,
       `${ext.enabled ? 'Enabled' : 'Disabled'} PHP ${php.version} extension`,
-      'srv-prod-01',
+      null,
       'info',
       ipAddress,
     );
@@ -1607,7 +1798,7 @@ export function phpAction(
       'PHP_FPM_POOL_UPDATE',
       `php${php.version}-fpm`,
       `Updated pool limits (${php.memoryLimit}, ${php.maxExecutionTime}s, ${php.pmMode} x${php.pmMaxChildren})`,
-      'srv-prod-01',
+      null,
       'info',
       ipAddress,
     );
@@ -1621,7 +1812,7 @@ export function phpAction(
       'PHP_INI_UPDATE',
       `php${php.version}.ini`,
       'Updated php.ini directives and reloaded FPM',
-      'srv-prod-01',
+      null,
       'info',
       ipAddress,
     );
@@ -1635,7 +1826,7 @@ export function phpAction(
         'PHP_SET_DEFAULT',
         `PHP ${php.version}`,
         `Switched CLI & default FPM version to PHP ${php.version}`,
-        'srv-prod-01',
+        null,
         'info',
         ipAddress,
       );
@@ -1658,7 +1849,9 @@ export function runtimeProcessAction(
   action: 'start' | 'stop' | 'restart',
   ipAddress: string,
 ): RuntimeProcess | null {
-  const row = db.prepare('SELECT * FROM runtime_processes WHERE id = ?').get(id) as
+  const numericId = parseNumericId(id);
+  if (!numericId) return null;
+  const row = db.prepare('SELECT * FROM runtime_processes WHERE id = ?').get(numericId) as
     | DbRow
     | undefined;
   if (!row) return null;
@@ -1668,7 +1861,7 @@ export function runtimeProcessAction(
   db.prepare('UPDATE runtime_processes SET status = ?, cpu_percent = ? WHERE id = ?').run(
     proc.status,
     proc.cpuPercent,
-    id,
+    numericId,
   );
   appendAudit(
     actor,
@@ -1705,12 +1898,10 @@ export function createDatabase(
     };
   }
 
-  const srvRow =
-    (db.prepare('SELECT * FROM servers WHERE id = ?').get(payload.serverId) as DbRow | undefined) ??
-    (db.prepare('SELECT * FROM servers ORDER BY sort_order ASC, rowid ASC LIMIT 1').get() as DbRow);
+  const resolvedServerId = resolveServerId(payload.serverId);
+  const srvRow = db.prepare('SELECT * FROM servers WHERE id = ?').get(resolvedServerId) as DbRow;
   const srv = mapServerRow(srvRow);
   const dbEngine = payload.engine || 'PostgreSQL';
-  const dbId = `db-${Date.now().toString(36)}`;
   const version = dbEngine === 'PostgreSQL' ? '16.4' : dbEngine === 'MariaDB' ? '11.4.3' : '8.0.40';
   const charset = String(payload.charset || (dbEngine === 'PostgreSQL' ? 'UTF8' : 'utf8mb4'));
   const port = dbEngine === 'PostgreSQL' ? 5432 : 3306;
@@ -1718,17 +1909,16 @@ export function createDatabase(
   db.exec('BEGIN IMMEDIATE;');
   try {
     db.prepare(`
-      INSERT INTO databases (id, server_id, name, engine, version, size_mb, tables_count, charset, port, host, status, last_backup_at)
-      VALUES (?, ?, ?, ?, ?, 12, 0, ?, ?, ?, 'running', NULL)
-    `).run(dbId, srv.id, cleanName, dbEngine, version, charset, port, srv.ipAddress);
+      INSERT INTO databases (server_id, name, engine, version, size_mb, tables_count, charset, port, host, status, last_backup_at)
+      VALUES (?, ?, ?, ?, 12, 0, ?, ?, ?, 'running', NULL)
+    `).run(resolvedServerId, cleanName, dbEngine, version, charset, port, srv.ipAddress);
 
     if (payload.username?.trim()) {
       db.prepare(`
-        INSERT INTO database_users (id, server_id, username, engine, host_scope, password_hash, privileges_json, databases_json)
-        VALUES (?, ?, ?, ?, '10.12.0.0/16', ?, ?, ?)
+        INSERT INTO database_users (server_id, username, engine, host_scope, password_hash, privileges_json, databases_json)
+        VALUES (?, ?, ?, '10.12.0.0/16', ?, ?, ?)
       `).run(
-        `dbu-${Date.now().toString(36)}`,
-        srv.id,
+        resolvedServerId,
         payload.username.trim(),
         dbEngine,
         hashSecret(payload.password),
@@ -1742,7 +1932,7 @@ export function createDatabase(
       'DATABASE_CREATE',
       cleanName,
       `Created ${dbEngine} database on ${srv.name} (credentials hashed)`,
-      srv.id,
+      resolvedServerId,
       'info',
       ipAddress,
     );
@@ -1756,7 +1946,9 @@ export function createDatabase(
 }
 
 export function backupDatabase(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM databases WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM databases WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const dbInst = mapDatabaseRow(row);
   const nowIso = new Date().toISOString();
@@ -1765,11 +1957,11 @@ export function backupDatabase(actor: UserAccount, id: string, ipAddress: string
 
   db.exec('BEGIN IMMEDIATE;');
   try {
-    db.prepare('UPDATE databases SET last_backup_at = ? WHERE id = ?').run(nowIso, id);
+    db.prepare('UPDATE databases SET last_backup_at = ? WHERE id = ?').run(nowIso, numericId);
     db.prepare(`
-      INSERT INTO backups (id, server_id, name, backup_type, storage_location, size_gb, encrypted, checksum_verified, status, created_at)
-      VALUES (?, ?, ?, 'Database', 'S3-Compatible', ?, 1, 1, 'completed', ?)
-    `).run(`bkp-${Date.now().toString(36)}`, dbInst.serverId, archiveName, sizeGb, nowIso);
+      INSERT INTO backups (server_id, name, backup_type, storage_location, size_gb, encrypted, checksum_verified, status, created_at)
+      VALUES (?, ?, 'Database', 'S3-Compatible', ?, 1, 1, 'completed', ?)
+    `).run(Number(dbInst.serverId), archiveName, sizeGb, nowIso);
     appendAudit(
       actor,
       'DATABASE_BACKUP',
@@ -1788,10 +1980,12 @@ export function backupDatabase(actor: UserAccount, id: string, ipAddress: string
 }
 
 export function deleteDatabase(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM databases WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM databases WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const removed = mapDatabaseRow(row);
-  db.prepare('DELETE FROM databases WHERE id = ?').run(id);
+  db.prepare('DELETE FROM databases WHERE id = ?').run(numericId);
   appendAudit(
     actor,
     'DATABASE_DELETE',
@@ -1806,12 +2000,13 @@ export function deleteDatabase(actor: UserAccount, id: string, ipAddress: string
 
 /* --- Security (Firewall, Fail2ban, SSL) --- */
 export function toggleFirewall(actor: UserAccount, serverId: string, ipAddress: string): boolean {
+  const resolvedServerId = resolveServerId(serverId);
   const row = db
     .prepare('SELECT enabled FROM firewall_states WHERE server_id = ?')
-    .get(serverId) as { enabled: number } | undefined;
+    .get(resolvedServerId) as { enabled: number } | undefined;
   const nextEnabled = !(row ? Boolean(row.enabled) : false);
   db.prepare('INSERT OR REPLACE INTO firewall_states (server_id, enabled) VALUES (?, ?)').run(
-    serverId,
+    resolvedServerId,
     nextEnabled ? 1 : 0,
   );
   appendAudit(
@@ -1819,7 +2014,7 @@ export function toggleFirewall(actor: UserAccount, serverId: string, ipAddress: 
     'FIREWALL_TOGGLE',
     'ufw',
     `${nextEnabled ? 'Enabled' : 'Disabled'} UFW firewall`,
-    serverId,
+    resolvedServerId,
     'high-risk',
     ipAddress,
   );
@@ -1858,9 +2053,10 @@ export function addFirewallRule(
     };
   }
 
+  const resolvedServerId = resolveServerId(payload.serverId);
   const rule: FirewallRule = {
-    id: `fw-${Date.now().toString(36)}`,
-    serverId: String(payload.serverId || 'srv-prod-01'),
+    id: '0',
+    serverId: String(resolvedServerId),
     port: String(payload.port).trim(),
     protocol: payload.protocol || 'TCP',
     action: payload.action === 'DENY' ? 'DENY' : 'ALLOW',
@@ -1868,17 +2064,18 @@ export function addFirewallRule(
     comment: String(payload.comment || 'Custom UFW policy').trim(),
   };
 
-  db.prepare(`
-    INSERT INTO firewall_rules (id, server_id, port, protocol, action, source_ip, comment, protected)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 0)
-  `).run(rule.id, rule.serverId, rule.port, rule.protocol, rule.action, rule.sourceIp, rule.comment);
+  const res = db.prepare(`
+    INSERT INTO firewall_rules (server_id, port, protocol, action, source_ip, comment, protected)
+    VALUES (?, ?, ?, ?, ?, ?, 0)
+  `).run(resolvedServerId, rule.port, rule.protocol, rule.action, rule.sourceIp, rule.comment);
+  rule.id = String(res.lastInsertRowid);
 
   appendAudit(
     actor,
     'FIREWALL_ADD_RULE',
     `ufw:${rule.port}/${rule.protocol}`,
     `${rule.action} from ${rule.sourceIp}`,
-    rule.serverId,
+    resolvedServerId,
     rule.action === 'DENY' ? 'warning' : 'info',
     ipAddress,
   );
@@ -1886,10 +2083,12 @@ export function addFirewallRule(
 }
 
 export function removeFirewallRule(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM firewall_rules WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM firewall_rules WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const removed = mapFirewallRuleRow(row);
-  db.prepare('DELETE FROM firewall_rules WHERE id = ?').run(id);
+  db.prepare('DELETE FROM firewall_rules WHERE id = ?').run(numericId);
   appendAudit(
     actor,
     'FIREWALL_REMOVE_RULE',
@@ -1908,7 +2107,9 @@ export function unbanIp(
   ipToUnban: string,
   ipAddress: string,
 ): Fail2banJail | null {
-  const row = db.prepare('SELECT * FROM fail2ban_jails WHERE id = ?').get(jailId) as
+  const numericJailId = parseNumericId(jailId);
+  if (!numericJailId) return null;
+  const row = db.prepare('SELECT * FROM fail2ban_jails WHERE id = ?').get(numericJailId) as
     | DbRow
     | undefined;
   if (!row) return null;
@@ -1916,7 +2117,7 @@ export function unbanIp(
   jail.bannedIps = jail.bannedIps.filter((b) => b !== ipToUnban);
   db.prepare('UPDATE fail2ban_jails SET banned_ips_json = ? WHERE id = ?').run(
     JSON.stringify(jail.bannedIps),
-    jailId,
+    numericJailId,
   );
   appendAudit(
     actor,
@@ -1939,9 +2140,10 @@ export function issueSsl(
 ): { certificate?: SslCertificate; error?: string } {
   const check = validateDomainName(String(domain ?? ''));
   if (!check.valid) return { error: check.error };
+  const resolvedServerId = resolveServerId(serverId);
   const cert: SslCertificate = {
-    id: `ssl-${Date.now().toString(36)}`,
-    serverId: serverId || 'srv-prod-01',
+    id: '0',
+    serverId: String(resolvedServerId),
     domain: domain.trim().toLowerCase(),
     issuer: "Let's Encrypt E6",
     validFrom: new Date().toISOString().slice(0, 10),
@@ -1951,12 +2153,11 @@ export function issueSsl(
     status: 'valid',
     keyType: keyType || 'ECDSA P-256',
   };
-  db.prepare(`
-    INSERT INTO ssl_certificates (id, server_id, domain, issuer, valid_from, valid_until, days_remaining, auto_renew, status, key_type)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+  const res = db.prepare(`
+    INSERT INTO ssl_certificates (server_id, domain, issuer, valid_from, valid_until, days_remaining, auto_renew, status, key_type)
+    VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
   `).run(
-    cert.id,
-    cert.serverId,
+    resolvedServerId,
     cert.domain,
     cert.issuer,
     cert.validFrom,
@@ -1965,12 +2166,13 @@ export function issueSsl(
     cert.status,
     cert.keyType,
   );
+  cert.id = String(res.lastInsertRowid);
   appendAudit(
     actor,
     'SSL_ISSUE',
     cert.domain,
     `Issued ACME certificate (${cert.keyType})`,
-    cert.serverId,
+    resolvedServerId,
     'info',
     ipAddress,
   );
@@ -1978,14 +2180,16 @@ export function issueSsl(
 }
 
 export function renewSsl(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM ssl_certificates WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM ssl_certificates WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const cert = mapSslCertRow(row);
   const validFrom = new Date().toISOString().slice(0, 10);
   const validUntil = new Date(Date.now() + 90 * 86400_000).toISOString().slice(0, 10);
   db.prepare(
     "UPDATE ssl_certificates SET valid_from = ?, valid_until = ?, days_remaining = 90, status = 'valid' WHERE id = ?",
-  ).run(validFrom, validUntil, id);
+  ).run(validFrom, validUntil, numericId);
   appendAudit(
     actor,
     'SSL_RENEW',
@@ -1999,10 +2203,12 @@ export function renewSsl(actor: UserAccount, id: string, ipAddress: string): boo
 }
 
 export function deleteSsl(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM ssl_certificates WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM ssl_certificates WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const removed = mapSslCertRow(row);
-  db.prepare('DELETE FROM ssl_certificates WHERE id = ?').run(id);
+  db.prepare('DELETE FROM ssl_certificates WHERE id = ?').run(numericId);
   appendAudit(
     actor,
     'SSL_DELETE',
@@ -2021,7 +2227,7 @@ export function createDeployment(
   payload: {
     serverId: string;
     appName: string;
-    framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python';
+    framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python' | 'Go';
     repository: string;
     branch: string;
     buildCommand: string;
@@ -2032,13 +2238,17 @@ export function createDeployment(
   if (!payload.appName?.trim() || !payload.repository?.trim()) {
     return { error: 'Application name and Git repository URL are required.' };
   }
-  const siteRow = db.prepare('SELECT id FROM websites LIMIT 1').get() as { id?: string } | undefined;
+  const resolvedServerId = resolveServerId(payload.serverId);
+  const siteRow = db.prepare('SELECT id FROM websites ORDER BY id ASC LIMIT 1').get() as
+    | { id?: number }
+    | undefined;
+  const resolvedWebsiteId = siteRow?.id ? Number(siteRow.id) : 1;
   const nowIso = new Date().toISOString();
   const timeStamp = nowIso.slice(11, 19);
   const dep: DeploymentRecord = {
-    id: `dep-${Date.now().toString(36)}`,
-    serverId: String(payload.serverId || 'srv-prod-01'),
-    websiteId: siteRow?.id ?? 'site-1',
+    id: '0',
+    serverId: String(resolvedServerId),
+    websiteId: String(resolvedWebsiteId),
     appName: payload.appName.trim(),
     framework: payload.framework || 'Node.js',
     repository: payload.repository.trim(),
@@ -2057,13 +2267,12 @@ export function createDeployment(
     ],
   };
 
-  db.prepare(`
-    INSERT INTO deployments (id, server_id, website_id, app_name, framework, repository, branch, commit_hash, build_command, deploy_command, env_vars_json, status, duration_sec, deployed_at, log_lines_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  const res = db.prepare(`
+    INSERT INTO deployments (server_id, website_id, app_name, framework, repository, branch, commit_hash, build_command, deploy_command, env_vars_json, status, duration_sec, deployed_at, log_lines_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    dep.id,
-    dep.serverId,
-    dep.websiteId,
+    resolvedServerId,
+    resolvedWebsiteId,
     dep.appName,
     dep.framework,
     dep.repository,
@@ -2077,13 +2286,14 @@ export function createDeployment(
     dep.deployedAt,
     JSON.stringify(dep.logLines),
   );
+  dep.id = String(res.lastInsertRowid);
 
   appendAudit(
     actor,
     'DEPLOY_CREATE',
     dep.appName,
     `Configured and deployed ${dep.branch}`,
-    dep.serverId,
+    resolvedServerId,
     'info',
     ipAddress,
   );
@@ -2091,7 +2301,9 @@ export function createDeployment(
 }
 
 export function triggerDeploy(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM deployments WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM deployments WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const dep = mapDeploymentRow(row);
   dep.commitHash = crypto.randomBytes(4).toString('hex').slice(0, 7);
@@ -2102,7 +2314,7 @@ export function triggerDeploy(actor: UserAccount, id: string, ipAddress: string)
   );
   db.prepare(
     'UPDATE deployments SET commit_hash = ?, status = ?, deployed_at = ?, log_lines_json = ? WHERE id = ?',
-  ).run(dep.commitHash, dep.status, dep.deployedAt, JSON.stringify(dep.logLines), id);
+  ).run(dep.commitHash, dep.status, dep.deployedAt, JSON.stringify(dep.logLines), numericId);
 
   appendAudit(
     actor,
@@ -2117,7 +2329,9 @@ export function triggerDeploy(actor: UserAccount, id: string, ipAddress: string)
 }
 
 export function rollbackDeployment(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM deployments WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM deployments WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const dep = mapDeploymentRow(row);
   dep.status = 'rolled_back';
@@ -2126,7 +2340,7 @@ export function rollbackDeployment(actor: UserAccount, id: string, ipAddress: st
   );
   db.prepare("UPDATE deployments SET status = 'rolled_back', log_lines_json = ? WHERE id = ?").run(
     JSON.stringify(dep.logLines),
-    id,
+    numericId,
   );
   appendAudit(
     actor,
@@ -2157,9 +2371,10 @@ export function createCron(
   if (!payload.name?.trim() || !payload.command?.trim()) {
     return { error: 'Cron job name and command are required.' };
   }
+  const resolvedServerId = resolveServerId(payload.serverId);
   const job: CronJob = {
-    id: `cron-${Date.now().toString(36)}`,
-    serverId: String(payload.serverId || 'srv-prod-01'),
+    id: '0',
+    serverId: String(resolvedServerId),
     name: payload.name.trim(),
     expression: payload.expression.trim(),
     humanSchedule: parsed.description,
@@ -2171,12 +2386,11 @@ export function createCron(
     nextRunAt: new Date(Date.now() + 60_000).toISOString(),
   };
 
-  db.prepare(`
-    INSERT INTO cron_jobs (id, server_id, name, expression, human_schedule, command, sys_user, enabled, last_run_at, last_exit_code, next_run_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+  const res = db.prepare(`
+    INSERT INTO cron_jobs (server_id, name, expression, human_schedule, command, sys_user, enabled, last_run_at, last_exit_code, next_run_at)
+    VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
   `).run(
-    job.id,
-    job.serverId,
+    resolvedServerId,
     job.name,
     job.expression,
     job.humanSchedule,
@@ -2186,13 +2400,14 @@ export function createCron(
     job.lastExitCode,
     job.nextRunAt,
   );
+  job.id = String(res.lastInsertRowid);
 
   appendAudit(
     actor,
     'CRON_CREATE',
     job.name,
     `Scheduled "${job.expression}" (${job.humanSchedule})`,
-    job.serverId,
+    resolvedServerId,
     'info',
     ipAddress,
   );
@@ -2200,11 +2415,13 @@ export function createCron(
 }
 
 export function toggleCron(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM cron_jobs WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM cron_jobs WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const job = mapCronJobRow(row);
   const nextEnabled = !job.enabled;
-  db.prepare('UPDATE cron_jobs SET enabled = ? WHERE id = ?').run(nextEnabled ? 1 : 0, id);
+  db.prepare('UPDATE cron_jobs SET enabled = ? WHERE id = ?').run(nextEnabled ? 1 : 0, numericId);
   appendAudit(
     actor,
     'CRON_TOGGLE',
@@ -2218,10 +2435,12 @@ export function toggleCron(actor: UserAccount, id: string, ipAddress: string): b
 }
 
 export function deleteCron(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM cron_jobs WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM cron_jobs WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const removed = mapCronJobRow(row);
-  db.prepare('DELETE FROM cron_jobs WHERE id = ?').run(id);
+  db.prepare('DELETE FROM cron_jobs WHERE id = ?').run(numericId);
   appendAudit(
     actor,
     'CRON_DELETE',
@@ -2243,12 +2462,11 @@ export function createBackup(
   },
   ipAddress: string,
 ): BackupArchive {
-  const srvRow =
-    (db.prepare('SELECT * FROM servers WHERE id = ?').get(payload.serverId) as DbRow | undefined) ??
-    (db.prepare('SELECT * FROM servers ORDER BY sort_order ASC, rowid ASC LIMIT 1').get() as DbRow);
+  const resolvedServerId = resolveServerId(payload.serverId);
+  const srvRow = db.prepare('SELECT * FROM servers WHERE id = ?').get(resolvedServerId) as DbRow;
   const srv = mapServerRow(srvRow);
   const archive: BackupArchive = {
-    id: `bkp-${Date.now().toString(36)}`,
+    id: '0',
     serverId: srv.id,
     name: `${srv.name}_${String(payload.backupType || 'Website').toLowerCase().replace(/\s+/g, '-')}_${new Date().toISOString().slice(0, 10)}.tar.zst.enc`,
     backupType: payload.backupType || 'Website',
@@ -2260,25 +2478,25 @@ export function createBackup(
     createdAt: new Date().toISOString(),
   };
 
-  db.prepare(`
-    INSERT INTO backups (id, server_id, name, backup_type, storage_location, size_gb, encrypted, checksum_verified, status, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 1, 1, 'completed', ?)
+  const res = db.prepare(`
+    INSERT INTO backups (server_id, name, backup_type, storage_location, size_gb, encrypted, checksum_verified, status, created_at)
+    VALUES (?, ?, ?, ?, ?, 1, 1, 'completed', ?)
   `).run(
-    archive.id,
-    archive.serverId,
+    resolvedServerId,
     archive.name,
     archive.backupType,
     archive.storageLocation,
     archive.sizeGb,
     archive.createdAt,
   );
+  archive.id = String(res.lastInsertRowid);
 
   appendAudit(
     actor,
     'BACKUP_CREATE',
     archive.name,
     `Completed encrypted ${archive.backupType} backup to ${archive.storageLocation}`,
-    srv.id,
+    resolvedServerId,
     'info',
     ipAddress,
   );
@@ -2290,7 +2508,9 @@ export function restoreBackup(
   id: string,
   ipAddress: string,
 ): { message?: string } {
-  const row = db.prepare('SELECT * FROM backups WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return {};
+  const row = db.prepare('SELECT * FROM backups WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return {};
   const bkp = mapBackupRow(row);
   appendAudit(
@@ -2308,10 +2528,12 @@ export function restoreBackup(
 }
 
 export function deleteBackup(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM backups WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM backups WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const removed = mapBackupRow(row);
-  db.prepare('DELETE FROM backups WHERE id = ?').run(id);
+  db.prepare('DELETE FROM backups WHERE id = ?').run(numericId);
   appendAudit(
     actor,
     'BACKUP_DELETE',
@@ -2359,7 +2581,7 @@ export function saveThresholds(
     'SETTINGS_THRESHOLDS',
     'monitoring.alerts',
     'Updated alert thresholds and notification channels',
-    'srv-prod-01',
+    null,
     'info',
     ipAddress,
   );
@@ -2377,15 +2599,15 @@ export function createToken(
   const rawSecret = `nxp_live_${crypto.randomBytes(12).toString('hex')}`;
   const prefix = rawSecret.slice(0, 13);
   db.prepare(`
-    INSERT INTO api_tokens (id, name, prefix, token_hash, role, last_used_at, expires_at)
-    VALUES (?, ?, ?, ?, ?, 'Never', '2027-12-01')
-  `).run(`tok-${Date.now().toString(36)}`, cleanName, prefix, digestToken(rawSecret), role || 'Operator');
+    INSERT INTO api_tokens (name, prefix, token_hash, role, last_used_at, expires_at)
+    VALUES (?, ?, ?, ?, 'Never', '2027-12-01')
+  `).run(cleanName, prefix, digestToken(rawSecret), role || 'Operator');
   appendAudit(
     actor,
     'API_TOKEN_CREATE',
     cleanName,
     `Issued scoped API token (${role})`,
-    'srv-prod-01',
+    null,
     'info',
     ipAddress,
   );
@@ -2393,16 +2615,18 @@ export function createToken(
 }
 
 export function revokeToken(actor: UserAccount, id: string, ipAddress: string): boolean {
-  const row = db.prepare('SELECT * FROM api_tokens WHERE id = ?').get(id) as DbRow | undefined;
+  const numericId = parseNumericId(id);
+  if (!numericId) return false;
+  const row = db.prepare('SELECT * FROM api_tokens WHERE id = ?').get(numericId) as DbRow | undefined;
   if (!row) return false;
   const removed = mapApiTokenRow(row);
-  db.prepare('DELETE FROM api_tokens WHERE id = ?').run(id);
+  db.prepare('DELETE FROM api_tokens WHERE id = ?').run(numericId);
   appendAudit(
     actor,
     'API_TOKEN_REVOKE',
     removed.name,
     'Revoked API token',
-    'srv-prod-01',
+    null,
     'warning',
     ipAddress,
   );
@@ -2547,7 +2771,7 @@ export function mutateFiles(
       fileContent,
       null,
     );
-    appendAudit(actor, 'FILE_CREATE', fullPath, `Created ${entryType} (${perms})`, 'srv-prod-01', 'info', ipAddress);
+    appendAudit(actor, 'FILE_CREATE', fullPath, `Created ${entryType} (${perms})`, null, 'info', ipAddress);
     return { entries: listDirEntriesDb(dir) };
   }
 
@@ -2596,7 +2820,7 @@ export function mutateFiles(
           'FILE_UPLOAD',
           fullPath,
           `Uploaded ${cleanName} (${sizeBytes} bytes)`,
-          'srv-prod-01',
+          null,
           'info',
           ipAddress,
         );
@@ -2631,7 +2855,7 @@ export function mutateFiles(
       'FILE_EDIT',
       target.path,
       `Saved file contents (${nextSize} bytes)`,
-      'srv-prod-01',
+      null,
       'info',
       ipAddress,
     );
@@ -2688,7 +2912,7 @@ export function mutateFiles(
         'FILE_RENAME',
         oldPath,
         `Renamed to ${newPath}`,
-        'srv-prod-01',
+        null,
         'info',
         ipAddress,
       );
@@ -2768,7 +2992,7 @@ export function mutateFiles(
           action === 'copy' ? 'FILE_COPY' : 'FILE_MOVE',
           entry.path,
           `${action === 'copy' ? 'Copied' : 'Moved'} to ${nextEntryPath}`,
-          'srv-prod-01',
+          null,
           'info',
           ipAddress,
         );
@@ -2816,7 +3040,7 @@ export function mutateFiles(
           'FILE_CHMOD',
           target.path,
           `Changed permissions to ${modeStr}`,
-          'srv-prod-01',
+          null,
           'info',
           ipAddress,
         );
@@ -2870,7 +3094,7 @@ export function mutateFiles(
       'FILE_COMPRESS',
       fullPath,
       `Compressed ${selectedNames.join(', ') || 'items'} into ${finalArchiveName}`,
-      'srv-prod-01',
+      null,
       'info',
       ipAddress,
     );
@@ -2930,7 +3154,7 @@ export function mutateFiles(
         'FILE_EXTRACT',
         target.path,
         `Extracted archive into ${extractedDirPath}`,
-        'srv-prod-01',
+        null,
         'info',
         ipAddress,
       );
@@ -2994,7 +3218,7 @@ export function mutateFiles(
           skipTrash ? 'FILE_DELETE_PERMANENT' : 'FILE_TRASH',
           target.path,
           skipTrash ? 'Permanently deleted file system entry' : 'Moved entry to /.trash',
-          'srv-prod-01',
+          null,
           skipTrash ? 'high-risk' : 'warning',
           ipAddress,
         );
@@ -3049,7 +3273,7 @@ export function mutateFiles(
           'FILE_RESTORE',
           restoredPath,
           `Restored from /.trash to ${restoreDir}`,
-          'srv-prod-01',
+          null,
           'info',
           ipAddress,
         );
@@ -3075,7 +3299,7 @@ export function mutateFiles(
         'FILE_EMPTY_TRASH',
         '/.trash',
         'Emptied Trash permanently',
-        'srv-prod-01',
+        null,
         'high-risk',
         ipAddress,
       );
@@ -3100,9 +3324,8 @@ export function execTerminalCommand(
   const cmd = command.trim();
   if (!cmd) return { error: 'Empty command.' };
 
-  const srvRow =
-    (db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as DbRow | undefined) ??
-    (db.prepare('SELECT * FROM servers ORDER BY sort_order ASC, rowid ASC LIMIT 1').get() as DbRow);
+  const resolvedServerId = resolveServerId(serverId);
+  const srvRow = db.prepare('SELECT * FROM servers WHERE id = ?').get(resolvedServerId) as DbRow;
   const srv = getLiveServerOverlay(mapServerRow(srvRow));
 
   let output = '';
@@ -3141,7 +3364,7 @@ export function execTerminalCommand(
     output = `PHP ${def.version}.4 (cli) (built: Nov 21 2026 11:04:12) (NTS)\nCopyright (c) The PHP Group\nZend Engine v4.4.0, with Zend OPcache v${def.version}.4`;
   } else if (cmd.startsWith('systemctl')) {
     const services = (
-      db.prepare('SELECT * FROM services WHERE server_id = ?').all(srv.id) as DbRow[]
+      db.prepare('SELECT * FROM services WHERE server_id = ?').all(Number(srv.id)) as DbRow[]
     ).map(mapServiceRow);
     output = services
       .map((s) => `${s.name.padEnd(18)} loaded ${s.status.padEnd(10)} ${s.displayName}`)
@@ -3178,43 +3401,42 @@ export async function runDiagnostics(payload: {
   question: string;
   focus: 'infrastructure_root_cause' | 'security_hardening' | 'webserver_tuning';
 }): Promise<{ analysis: string }> {
-  const srvRow =
-    (db.prepare('SELECT * FROM servers WHERE id = ?').get(payload.serverId) as DbRow | undefined) ??
-    (db.prepare('SELECT * FROM servers ORDER BY sort_order ASC, rowid ASC LIMIT 1').get() as DbRow);
+  const resolvedServerId = resolveServerId(payload.serverId);
+  const srvRow = db.prepare('SELECT * FROM servers WHERE id = ?').get(resolvedServerId) as DbRow;
   const srv = getLiveServerOverlay(mapServerRow(srvRow));
 
   const ramPct = Math.round((srv.ramUsedGb / Math.max(1, srv.ramTotalGb)) * 100);
   const diskPct = Math.round((srv.diskUsedGb / Math.max(1, srv.diskTotalGb)) * 100);
 
   const serverServices = (
-    db.prepare('SELECT * FROM services WHERE server_id = ?').all(srv.id) as DbRow[]
+    db.prepare('SELECT * FROM services WHERE server_id = ?').all(resolvedServerId) as DbRow[]
   ).map(mapServiceRow);
   const inactiveServices = serverServices.filter((s) => s.status !== 'active');
 
   const serverAlerts = (
     db
       .prepare('SELECT * FROM alerts WHERE server_id = ? AND acknowledged = 0')
-      .all(srv.id) as DbRow[]
+      .all(resolvedServerId) as DbRow[]
   ).map(mapAlertRow);
 
   const serverRules = (
-    db.prepare('SELECT * FROM firewall_rules WHERE server_id = ?').all(srv.id) as DbRow[]
+    db.prepare('SELECT * FROM firewall_rules WHERE server_id = ?').all(resolvedServerId) as DbRow[]
   ).map(mapFirewallRuleRow);
 
   const fwRow = db
     .prepare('SELECT enabled FROM firewall_states WHERE server_id = ?')
-    .get(srv.id) as { enabled: number } | undefined;
+    .get(resolvedServerId) as { enabled: number } | undefined;
   const fwEnabled = Boolean(fwRow?.enabled);
 
   const f2bJails = (
-    db.prepare('SELECT * FROM fail2ban_jails WHERE server_id = ?').all(srv.id) as DbRow[]
+    db.prepare('SELECT * FROM fail2ban_jails WHERE server_id = ?').all(resolvedServerId) as DbRow[]
   ).map(mapFail2banRow);
   const bannedCount = f2bJails.reduce((sum, j) => sum + j.bannedIps.length, 0);
 
   const expiringSsl = (
     db
       .prepare('SELECT * FROM ssl_certificates WHERE server_id = ? AND days_remaining <= 30')
-      .all(srv.id) as DbRow[]
+      .all(resolvedServerId) as DbRow[]
   ).map(mapSslCertRow);
 
   const defaultPhpRow =

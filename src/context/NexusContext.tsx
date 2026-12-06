@@ -60,10 +60,12 @@ import type {
   AppStatePayload,
   MetricSample,
   ServerNode,
+  SitePreset,
   TimeRange,
   UserAccount,
   UserRole,
   WebServerEngine,
+  WebsiteLanguage,
 } from '../types/nexus';
 
 export interface ToastMessage {
@@ -104,7 +106,7 @@ const EMPTY_STATE: AppStatePayload = {
 };
 
 const FALLBACK_SERVER: ServerNode = {
-  id: 'srv-prod-01',
+  id: '1',
   name: 'loading...',
   hostname: 'localhost',
   ipAddress: '127.0.0.1',
@@ -181,13 +183,12 @@ interface NexusContextValue {
     documentRoot: string;
     description: string;
     webServer: WebServerEngine;
+    language?: WebsiteLanguage;
+    runtimeVersion?: string;
+    appPort?: number | null;
+    startCommand?: string | null;
     phpVersion: string;
-    sitePreset:
-      | 'Standard Web'
-      | 'Laravel / Symfony'
-      | 'WordPress'
-      | 'SPA (React / Vue)'
-      | 'Reverse Proxy';
+    sitePreset: SitePreset;
     proxyTarget?: string;
     sslEnabled: boolean;
     forceHttps: boolean;
@@ -205,6 +206,10 @@ interface NexusContextValue {
     id: string,
     patch: {
       vhostConfig?: string;
+      language?: WebsiteLanguage;
+      runtimeVersion?: string;
+      appPort?: number | null;
+      startCommand?: string | null;
       phpVersion?: string;
       status?: 'active' | 'suspended';
       redirect?: { sourcePath: string; targetUrl: string; statusCode: 301 | 302 };
@@ -256,7 +261,7 @@ interface NexusContextValue {
   handleCreateDeployment: (payload: {
     serverId: string;
     appName: string;
-    framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python';
+    framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python' | 'Go';
     repository: string;
     branch: string;
     buildCommand: string;
@@ -298,7 +303,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     defaultEmail: 'admin@nexuspanel.io',
   });
 
-  const [selectedServerId, setSelectedServerId] = useState<string>('srv-prod-01');
+  const [selectedServerId, setSelectedServerId] = useState<string>('1');
   const [range, setRange] = useState<TimeRange>(TELEMETRY_RANGES[0]);
   const [telemetrySeries, setTelemetrySeries] = useState<MetricSample[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -555,13 +560,12 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       documentRoot: string;
       description: string;
       webServer: WebServerEngine;
+      language?: WebsiteLanguage;
+      runtimeVersion?: string;
+      appPort?: number | null;
+      startCommand?: string | null;
       phpVersion: string;
-      sitePreset:
-        | 'Standard Web'
-        | 'Laravel / Symfony'
-        | 'WordPress'
-        | 'SPA (React / Vue)'
-        | 'Reverse Proxy';
+      sitePreset: SitePreset;
       proxyTarget?: string;
       sslEnabled: boolean;
       forceHttps: boolean;
@@ -589,6 +593,10 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       id: string,
       patch: {
         vhostConfig?: string;
+        language?: WebsiteLanguage;
+        runtimeVersion?: string;
+        appPort?: number | null;
+        startCommand?: string | null;
         phpVersion?: string;
         status?: 'active' | 'suspended';
         redirect?: { sourcePath: string; targetUrl: string; statusCode: 301 | 302 };
@@ -806,7 +814,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     async (payload: {
       serverId: string;
       appName: string;
-      framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python';
+      framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python' | 'Go';
       repository: string;
       branch: string;
       buildCommand: string;

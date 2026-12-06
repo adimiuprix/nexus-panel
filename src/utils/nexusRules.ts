@@ -8,6 +8,7 @@ import type {
   ServerNode,
   SitePreset,
   SslCertificate,
+  WebsiteLanguage,
 } from '../types/nexus';
 
 const DOMAIN_REGEX =
@@ -357,6 +358,7 @@ export function generateNginxVhostConfig(options: {
   aliases?: string[];
   ports?: number[];
   documentRoot: string;
+  language?: WebsiteLanguage;
   phpVersion: string;
   sslEnabled: boolean;
   forceHttps?: boolean;
@@ -368,10 +370,16 @@ export function generateNginxVhostConfig(options: {
   const certSlug = options.domain.replace(/^\*\./, '');
   const ports = options.ports && options.ports.length > 0 ? options.ports : [80];
   const httpListens = ports.map((p) => `    listen ${p};`).join('\n');
-  const isStatic = options.phpVersion.startsWith('Static');
+  const lang: WebsiteLanguage =
+    options.language ?? (options.phpVersion.startsWith('None') ? 'nodejs' : 'php');
+  const isStatic = lang === 'php' && options.phpVersion.startsWith('Static');
   const isProxy =
-    options.phpVersion.startsWith('None') || options.sitePreset === 'Reverse Proxy';
-  const proxyTarget = (options.proxyTarget || 'http://127.0.0.1:3001').replace(/\/+$/, '');
+    lang === 'nodejs' ||
+    lang === 'go' ||
+    options.phpVersion.startsWith('None') ||
+    options.sitePreset === 'Reverse Proxy';
+  const defaultUpstream = lang === 'go' ? 'http://127.0.0.1:8080' : 'http://127.0.0.1:3001';
+  const proxyTarget = (options.proxyTarget || defaultUpstream).replace(/\/+$/, '');
   const phpSocket = `/run/php/php${options.phpVersion}-fpm.sock`;
   const logsBlock =
     options.enableLogs === false
@@ -387,6 +395,8 @@ export function generateNginxVhostConfig(options: {
     ? `    location / {
         proxy_pass ${proxyTarget};
         proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

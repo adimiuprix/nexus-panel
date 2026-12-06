@@ -89,12 +89,18 @@ export interface WebsiteRedirect {
   statusCode: 301 | 302;
 }
 
+export type WebsiteLanguage = 'php' | 'nodejs' | 'go';
+
 export type SitePreset =
   | 'Standard Web'
   | 'Laravel / Symfony'
   | 'WordPress'
   | 'SPA (React / Vue)'
-  | 'Reverse Proxy';
+  | 'Reverse Proxy'
+  | 'Express / Fastify'
+  | 'Next.js SSR'
+  | 'Go Gin / Fiber'
+  | 'Go Standard HTTP';
 
 export interface Website {
   id: string;
@@ -105,6 +111,10 @@ export interface Website {
   documentRoot: string;
   description?: string;
   webServer: WebServerEngine;
+  language: WebsiteLanguage;
+  runtimeVersion?: string;
+  appPort?: number | null;
+  startCommand?: string | null;
   phpVersion: string;
   sitePreset?: SitePreset;
   proxyTarget?: string;
@@ -157,7 +167,7 @@ export interface RuntimeProcess {
   id: string;
   serverId: string;
   name: string;
-  runtime: 'Node.js' | 'Python' | 'PHP-FPM';
+  runtime: 'Node.js' | 'Python' | 'PHP-FPM' | 'Go';
   version: string;
   port: number;
   pid: number;
@@ -244,7 +254,7 @@ export interface DeploymentRecord {
   serverId: string;
   websiteId: string;
   appName: string;
-  framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python';
+  framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python' | 'Go';
   repository: string;
   branch: string;
   commitHash: string;

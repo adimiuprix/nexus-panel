@@ -11,6 +11,7 @@ import type {
   PhpVersionEntry,
   RuntimeProcess,
   ServerNode,
+  SitePreset,
   SslCertificate,
   SystemService,
   TimeRange,
@@ -18,6 +19,7 @@ import type {
   UserRole,
   WebServerEngine,
   Website,
+  WebsiteLanguage,
 } from '../types/nexus';
 
 let authToken: string | null = null;
@@ -270,13 +272,12 @@ export function createWebsiteApi(payload: {
   documentRoot: string;
   description: string;
   webServer: WebServerEngine;
+  language?: WebsiteLanguage;
+  runtimeVersion?: string;
+  appPort?: number | null;
+  startCommand?: string | null;
   phpVersion: string;
-  sitePreset:
-    | 'Standard Web'
-    | 'Laravel / Symfony'
-    | 'WordPress'
-    | 'SPA (React / Vue)'
-    | 'Reverse Proxy';
+  sitePreset: SitePreset;
   proxyTarget?: string;
   sslEnabled: boolean;
   forceHttps: boolean;
@@ -300,6 +301,10 @@ export function updateWebsiteApi(
   id: string,
   patch: {
     vhostConfig?: string;
+    language?: WebsiteLanguage;
+    runtimeVersion?: string;
+    appPort?: number | null;
+    startCommand?: string | null;
     phpVersion?: string;
     status?: 'active' | 'suspended';
     redirect?: { sourcePath: string; targetUrl: string; statusCode: 301 | 302 };
@@ -455,7 +460,7 @@ export function deleteSslApi(id: string): Promise<{ ok?: boolean; error?: string
 export function createDeploymentApi(payload: {
   serverId: string;
   appName: string;
-  framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python';
+  framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python' | 'Go';
   repository: string;
   branch: string;
   buildCommand: string;
