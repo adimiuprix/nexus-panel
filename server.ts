@@ -10,58 +10,21 @@ import type {
   WebsiteLanguage,
 } from './src/types/nexus.ts';
 import {
-  ackAlert,
-  addFirewallRule,
-  addServer,
-  authenticateBearerToken,
-  backupDatabase,
-  createBackup,
-  createCron,
-  createDatabase,
-  createDeployment,
-  createToken,
-  createWebsite,
-  deleteBackup,
-  deleteCron,
-  deleteDatabase,
-  deleteSsl,
-  deleteWebsite,
-  enrollServer,
-  execTerminalCommand,
-  getAppState,
-  getAuthStatus,
-  getFileDownload,
-  getFileTree,
-  getTelemetry,
-  healthCheckServer,
-  issueSsl,
-  listFiles,
-  loginUser,
-  logoutSession,
-  mutateFiles,
-  phpAction,
-  readFileContent,
-  refreshAccessSession,
-  removeFirewallRule,
-  removeServer,
-  renewSsl,
-  restoreBackup,
-  revokeToken,
-  rollbackDeployment,
-  runDiagnostics,
-  runtimeProcessAction,
-  saveThresholds,
-  searchFiles,
-  serviceAction,
-  setupInitialAdmin,
-  toggle2fa,
-  toggleCron,
-  toggleFirewall,
-  toggleServerConnection,
-  triggerDeploy,
-  unbanIp,
-  updateWebsite,
-} from './server/controlPlaneService.ts';
+  authService,
+  automationService,
+  databaseService,
+  deploymentService,
+  diagnosticsService,
+  fileManagerService,
+  runtimeService,
+  securityService,
+  serverNodeService,
+  serviceControlService,
+  settingsService,
+  telemetryService,
+  terminalService,
+  websiteService,
+} from './server/services/index.ts';
 
 interface AuthenticatedRequest extends Request {
   user?: UserAccount;
@@ -144,7 +107,7 @@ function verifyCsrfForCookieRoute(req: Request, res: Response): boolean {
 
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const token = extractBearerToken(req);
-  const user = authenticateBearerToken(token);
+  const user = authService.authenticateBearerToken(token);
   if (!user || !token) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -184,12 +147,12 @@ async function startServer(): Promise<void> {
 
   /* --- Public Auth Routes --- */
   app.get('/api/auth/status', (_req: Request, res: Response) => {
-    res.json(getAuthStatus());
+    res.json(authService.getAuthStatus());
   });
 
   app.post('/api/auth/setup', (req: Request, res: Response) => {
     const body = (req.body ?? {}) as { email?: string; password?: string; twoFactorCode?: string };
-    const result = setupInitialAdmin({
+    const result = authService.setupInitialAdmin({
       email: body.email,
       password: body.password,
       twoFactorCode: body.twoFactorCode,
@@ -205,7 +168,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/auth/login', (req: Request, res: Response) => {
     const body = (req.body ?? {}) as { email?: string; password?: string; twoFactorCode?: string };
-    const result = loginUser({
+    const result = authService.loginUser({
       email: body.email,
       password: body.password,
       twoFactorCode: body.twoFactorCode,
@@ -222,7 +185,7 @@ async function startServer(): Promise<void> {
   app.post('/api/auth/refresh', (req: Request, res: Response) => {
     if (!verifyCsrfForCookieRoute(req, res)) return;
     const cookies = parseCookies(req.headers.cookie);
-    const result = refreshAccessSession(cookies[REFRESH_COOKIE_NAME], getClientIp(req));
+    const result = authService.refreshAccessSession(cookies[REFRESH_COOKIE_NAME], getClientIp(req));
     if (result.error || !result.user || !result.accessToken || !result.refreshToken) {
       clearRefreshCookie(res);
       res.status(401).json({ error: result.error || 'Session refresh failed.' });
@@ -237,15 +200,15 @@ async function startServer(): Promise<void> {
     if (!verifyCsrfForCookieRoute(req, res)) return;
     const cookies = parseCookies(req.headers.cookie);
     const bearer = extractBearerToken(req);
-    const actor = authenticateBearerToken(bearer);
-    logoutSession(cookies[REFRESH_COOKIE_NAME], actor, getClientIp(req));
+    const actor = authService.authenticateBearerToken(bearer);
+    authService.logoutSession(cookies[REFRESH_COOKIE_NAME], actor, getClientIp(req));
     clearRefreshCookie(res);
     res.json({ ok: true });
   });
 
   app.post('/api/auth/2fa', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body ?? {}) as { enabled?: boolean };
-    const updated = toggle2fa(req.user!, Boolean(body.enabled), getClientIp(req));
+    const updated = authService.toggle2fa(req.user!, Boolean(body.enabled), getClientIp(req));
     if (!updated) {
       res.status(404).json({ error: 'User not found.' });
       return;
@@ -255,7 +218,7 @@ async function startServer(): Promise<void> {
 
   /* --- Control Plane State & Telemetry --- */
   app.get('/api/state', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    res.json(getAppState(req.user!));
+    res.json(telemetryService.getAppState(req.user!));
   });
 
   app.get('/api/telemetry', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -263,7 +226,7 @@ async function startServer(): Promise<void> {
     const rawRange = String(req.query.range || '5m');
     const validRanges = new Set<TimeRange>(['5m', '15m', '1h', '24h', '7d']);
     const range: TimeRange = validRanges.has(rawRange as TimeRange) ? (rawRange as TimeRange) : '5m';
-    res.json(getTelemetry(serverId, range));
+    res.json(telemetryService.getTelemetry(serverId, range));
   });
 
   /* --- Servers --- */
@@ -277,7 +240,7 @@ async function startServer(): Promise<void> {
       group: string;
       tags: string;
     };
-    const result = addServer(req.user!, body, getClientIp(req));
+    const result = serverNodeService.addServer(req.user!, body, getClientIp(req));
     if (result.error || !result.server) {
       res.status(400).json({ error: result.error || 'Failed to add server.' });
       return;
@@ -286,7 +249,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/servers/:id/enroll', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = enrollServer(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = serverNodeService.enrollServer(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Server not found.' });
       return;
@@ -295,7 +258,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/servers/:id/health', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = healthCheckServer(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = serverNodeService.healthCheckServer(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Server not found.' });
       return;
@@ -304,7 +267,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/servers/:id/toggle-connection', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = toggleServerConnection(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = serverNodeService.toggleServerConnection(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Server not found.' });
       return;
@@ -313,7 +276,7 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/servers/:id', requireAuth, requireAdminAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = removeServer(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = serverNodeService.removeServer(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Server not found.' });
       return;
@@ -323,7 +286,7 @@ async function startServer(): Promise<void> {
 
   /* --- Alerts & Thresholds --- */
   app.post('/api/alerts/:id/acknowledge', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = ackAlert(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = serviceControlService.ackAlert(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Alert not found.' });
       return;
@@ -332,7 +295,7 @@ async function startServer(): Promise<void> {
   });
 
   app.patch('/api/alerts/thresholds', requireAuth, requireAdminAccess, (req: AuthenticatedRequest, res: Response) => {
-    const thresholds = saveThresholds(req.user!, req.body ?? {}, getClientIp(req));
+    const thresholds = settingsService.saveThresholds(req.user!, req.body ?? {}, getClientIp(req));
     res.json({ alertThresholds: thresholds });
   });
 
@@ -345,7 +308,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const serverId = String((req.body as { serverId?: string } | undefined)?.serverId || '');
-    const svc = serviceAction(
+    const svc = serviceControlService.serviceAction(
       req.user!,
       paramStr(req.params.name),
       serverId,
@@ -361,7 +324,7 @@ async function startServer(): Promise<void> {
 
   /* --- Websites --- */
   app.post('/api/websites', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const result = createWebsite(
+    const result = websiteService.createWebsite(
       req.user!,
       (req.body ?? {}) as {
         serverId: string;
@@ -400,7 +363,7 @@ async function startServer(): Promise<void> {
   });
 
   app.patch('/api/websites/:id', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const result = updateWebsite(req.user!, paramStr(req.params.id), req.body ?? {}, getClientIp(req));
+    const result = websiteService.updateWebsite(req.user!, paramStr(req.params.id), req.body ?? {}, getClientIp(req));
     if (result.error) {
       res.status(result.error === 'Website not found.' ? 404 : 400).json(result);
       return;
@@ -409,7 +372,7 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/websites/:id', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = deleteWebsite(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = websiteService.deleteWebsite(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Website not found.' });
       return;
@@ -419,7 +382,7 @@ async function startServer(): Promise<void> {
 
   /* --- PHP & Runtime Processes --- */
   app.post('/api/runtimes/php', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const result = phpAction(req.user!, req.body ?? {}, getClientIp(req));
+    const result = runtimeService.phpAction(req.user!, req.body ?? {}, getClientIp(req));
     if (result.error) {
       res.status(400).json(result);
       return;
@@ -433,7 +396,7 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Invalid process action.' });
       return;
     }
-    const proc = runtimeProcessAction(req.user!, paramStr(req.params.id), action, getClientIp(req));
+    const proc = runtimeService.runtimeProcessAction(req.user!, paramStr(req.params.id), action, getClientIp(req));
     if (!proc) {
       res.status(404).json({ error: 'Runtime process not found.' });
       return;
@@ -443,7 +406,7 @@ async function startServer(): Promise<void> {
 
   /* --- Databases --- */
   app.post('/api/databases', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const result = createDatabase(req.user!, req.body ?? {}, getClientIp(req));
+    const result = databaseService.createDatabase(req.user!, req.body ?? {}, getClientIp(req));
     if (result.error) {
       res.status(400).json(result);
       return;
@@ -452,7 +415,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/databases/:id/backup', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = backupDatabase(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = databaseService.backupDatabase(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Database not found.' });
       return;
@@ -461,7 +424,7 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/databases/:id', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = deleteDatabase(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = databaseService.deleteDatabase(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Database not found.' });
       return;
@@ -471,12 +434,12 @@ async function startServer(): Promise<void> {
 
   /* --- Firewall, Fail2ban & SSL --- */
   app.post('/api/firewall/:serverId/toggle', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const enabled = toggleFirewall(req.user!, paramStr(req.params.serverId), getClientIp(req));
+    const enabled = securityService.toggleFirewall(req.user!, paramStr(req.params.serverId), getClientIp(req));
     res.json({ enabled });
   });
 
   app.post('/api/firewall/rules', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const result = addFirewallRule(req.user!, req.body ?? {}, getClientIp(req));
+    const result = securityService.addFirewallRule(req.user!, req.body ?? {}, getClientIp(req));
     if (result.error) {
       res.status(400).json(result);
       return;
@@ -485,7 +448,7 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/firewall/rules/:id', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = removeFirewallRule(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = securityService.removeFirewallRule(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Firewall rule not found.' });
       return;
@@ -499,7 +462,7 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'IP address is required.' });
       return;
     }
-    const jail = unbanIp(req.user!, paramStr(req.params.jailId), ipToUnban, getClientIp(req));
+    const jail = securityService.unbanIp(req.user!, paramStr(req.params.jailId), ipToUnban, getClientIp(req));
     if (!jail) {
       res.status(404).json({ error: 'Fail2ban jail not found.' });
       return;
@@ -509,7 +472,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/ssl', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body ?? {}) as { serverId?: string; domain?: string; keyType?: string };
-    const result = issueSsl(
+    const result = securityService.issueSsl(
       req.user!,
       String(body.serverId || ''),
       String(body.domain || ''),
@@ -524,7 +487,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/ssl/:id/renew', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = renewSsl(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = securityService.renewSsl(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'SSL certificate not found.' });
       return;
@@ -533,7 +496,7 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/ssl/:id', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = deleteSsl(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = securityService.deleteSsl(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'SSL certificate not found.' });
       return;
@@ -543,7 +506,7 @@ async function startServer(): Promise<void> {
 
   /* --- Deployments --- */
   app.post('/api/deployments', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const result = createDeployment(req.user!, req.body ?? {}, getClientIp(req));
+    const result = deploymentService.createDeployment(req.user!, req.body ?? {}, getClientIp(req));
     if (result.error) {
       res.status(400).json(result);
       return;
@@ -552,7 +515,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/deployments/:id/trigger', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = triggerDeploy(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = deploymentService.triggerDeploy(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Deployment not found.' });
       return;
@@ -561,7 +524,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/deployments/:id/rollback', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = rollbackDeployment(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = deploymentService.rollbackDeployment(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Deployment not found.' });
       return;
@@ -571,7 +534,7 @@ async function startServer(): Promise<void> {
 
   /* --- Cron & Backups --- */
   app.post('/api/cron', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const result = createCron(req.user!, req.body ?? {}, getClientIp(req));
+    const result = automationService.createCron(req.user!, req.body ?? {}, getClientIp(req));
     if (result.error) {
       res.status(400).json(result);
       return;
@@ -580,7 +543,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/cron/:id/toggle', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = toggleCron(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = automationService.toggleCron(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Cron job not found.' });
       return;
@@ -589,7 +552,7 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/cron/:id', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = deleteCron(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = automationService.deleteCron(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Cron job not found.' });
       return;
@@ -598,12 +561,12 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/backups', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const archive = createBackup(req.user!, req.body ?? {}, getClientIp(req));
+    const archive = automationService.createBackup(req.user!, req.body ?? {}, getClientIp(req));
     res.status(201).json({ archive });
   });
 
   app.post('/api/backups/:id/restore', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const result = restoreBackup(req.user!, paramStr(req.params.id), getClientIp(req));
+    const result = automationService.restoreBackup(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!result.message) {
       res.status(404).json({ error: 'Backup archive not found.' });
       return;
@@ -612,7 +575,7 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/backups/:id', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = deleteBackup(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = automationService.deleteBackup(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'Backup archive not found.' });
       return;
@@ -623,7 +586,7 @@ async function startServer(): Promise<void> {
   /* --- API Tokens --- */
   app.post('/api/tokens', requireAuth, requireAdminAccess, (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body ?? {}) as { name?: string; role?: UserRole };
-    const result = createToken(
+    const result = settingsService.createToken(
       req.user!,
       String(body.name || ''),
       (body.role || 'Operator') as UserRole,
@@ -637,7 +600,7 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/tokens/:id', requireAuth, requireAdminAccess, (req: AuthenticatedRequest, res: Response) => {
-    const ok = revokeToken(req.user!, paramStr(req.params.id), getClientIp(req));
+    const ok = settingsService.revokeToken(req.user!, paramStr(req.params.id), getClientIp(req));
     if (!ok) {
       res.status(404).json({ error: 'API token not found.' });
       return;
@@ -648,7 +611,7 @@ async function startServer(): Promise<void> {
   /* --- File Manager --- */
   app.get('/api/files', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const dirPath = String(req.query.path || '/var/www');
-    const result = listFiles(dirPath);
+    const result = fileManagerService.listFiles(dirPath);
     if (result.error) {
       res.status(400).json(result);
       return;
@@ -662,12 +625,12 @@ async function startServer(): Promise<void> {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    res.json({ tree: getFileTree(focusPath, expanded) });
+    res.json({ tree: fileManagerService.getFileTree(focusPath, expanded) });
   });
 
   app.get('/api/files/read', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const filePath = String(req.query.path || '');
-    const result = readFileContent(filePath);
+    const result = fileManagerService.readFileContent(filePath);
     if (result.error) {
       res.status(400).json(result);
       return;
@@ -677,7 +640,7 @@ async function startServer(): Promise<void> {
 
   app.get('/api/files/download', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const filePath = String(req.query.path || '');
-    const result = getFileDownload(filePath);
+    const result = fileManagerService.getFileDownload(filePath);
     if (result.error || !result.filePath || !result.fileName) {
       res.status(400).json({ error: result.error || 'File cannot be downloaded.' });
       return;
@@ -690,11 +653,11 @@ async function startServer(): Promise<void> {
     const query = String(req.query.q || '');
     const scope = req.query.scope === 'current' ? 'current' : 'all';
     const dirPath = String(req.query.path || '/var/www');
-    res.json({ entries: searchFiles(query, scope, dirPath) });
+    res.json({ entries: fileManagerService.searchFiles(query, scope, dirPath) });
   });
 
   app.post('/api/files/mutate', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
-    const result = mutateFiles(req.user!, req.body ?? {}, getClientIp(req));
+    const result = fileManagerService.mutateFiles(req.user!, req.body ?? {}, getClientIp(req));
     if (result.error) {
       res.status(400).json(result);
       return;
@@ -705,7 +668,7 @@ async function startServer(): Promise<void> {
   /* --- Allowlisted Web Terminal --- */
   app.post('/api/terminal/exec', requireAuth, requireWriteAccess, (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body ?? {}) as { serverId?: string; command?: string };
-    const result = execTerminalCommand(
+    const result = terminalService.execTerminalCommand(
       req.user!,
       String(body.serverId || ''),
       String(body.command || ''),
@@ -734,7 +697,7 @@ async function startServer(): Promise<void> {
         body.focus === 'security_hardening' || body.focus === 'webserver_tuning'
           ? body.focus
           : 'infrastructure_root_cause';
-      const result = await runDiagnostics({
+      const result = await diagnosticsService.runDiagnostics({
         serverId: String(body.serverId || ''),
         question: String(body.question),
         focus,
