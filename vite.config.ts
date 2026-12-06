@@ -34,9 +34,17 @@ export default defineConfig(() => {
       },
     },
     server: {
-      port: 3000,
+      port: 5173,
       host: '0.0.0.0',
       allowedHosts: true as const,
+      // Dev mode: the API now runs in Go (backend/, port 3000). Vite proxies
+      // /api calls to the Go Fiber server instead of Express middleware.
+      proxy: {
+        '/api': {
+          target: process.env.NEXUS_API_URL || 'http://localhost:3000',
+          changeOrigin: true,
+        },
+      },
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

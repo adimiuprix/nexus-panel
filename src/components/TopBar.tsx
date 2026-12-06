@@ -1,5 +1,5 @@
 import type { NavSectionId, ServerNode, UserAccount } from '../types/nexus';
-import { ADMIN_AVATAR_URL } from '../data/seedData';
+import adminAvatarUrl from '../assets/images/avatar_admin_operator_1796173647369.jpg';
 import { FaIcon } from './FaIcon';
 
 interface TopBarProps {
@@ -177,7 +177,7 @@ export function TopBar({
 
         <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-stone-200 dark:border-white/[0.08]">
           <img
-            src={currentUser.avatarUrl || ADMIN_AVATAR_URL}
+            src={currentUser.avatarUrl || adminAvatarUrl}
             alt={currentUser.name}
             referrerPolicy="no-referrer"
             className="w-8 h-8 rounded-full object-cover border border-stone-200 dark:border-white/[0.12]"
