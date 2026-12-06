@@ -309,7 +309,17 @@ export function TransferModal({
 interface QueuedUploadFile {
   name: string;
   sizeBytes: number;
-  content: string;
+  contentBase64: string;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 }
 
 export function UploadModal({
@@ -336,11 +346,11 @@ export function UploadModal({
     if (!fileList || fileList.length === 0) return;
     const loaded: QueuedUploadFile[] = [];
     for (const file of Array.from(fileList)) {
-      const content = await file.text().catch(() => '');
+      const buffer = await file.arrayBuffer().catch(() => new ArrayBuffer(0));
       loaded.push({
         name: file.name,
         sizeBytes: file.size,
-        content,
+        contentBase64: arrayBufferToBase64(buffer),
       });
     }
     setQueued((prev) => {

@@ -8,9 +8,11 @@ import {
   type MouseEvent,
 } from 'react';
 import {
+  downloadFileApi,
   getFileTreeApi,
   listFilesApi,
   mutateFilesApi,
+  readFileApi,
   searchFilesApi,
   type FileMutationPayload,
 } from '../../api/nexusApi';
@@ -75,21 +77,6 @@ function getAncestorPaths(dirPath: string): string[] {
     result.push(acc);
   }
   return result;
-}
-
-function triggerFileDownload(entry: FileEntry) {
-  const payload =
-    entry.content ??
-    `NEXUS File Export: ${entry.path}\nPermissions: ${entry.permissions}\nOwner: ${entry.owner}\n`;
-  const blob = new Blob([payload], { type: 'application/octet-stream' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = entry.name;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
 }
 
 interface ToolbarBtnProps {
@@ -178,12 +165,22 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
   // Track which directory an edited file belongs to (supports editing from search results too)
   const [modalActionDir, setModalActionDir] = useState<string>('/var/www');
 
-  const fetchTree = useCallback(async () => {
-    const res = await getFileTreeApi();
-    if (!res.error && res.tree) {
-      setDirTree(res.tree);
-    }
-  }, []);
+  const fetchTree = useCallback(
+    async (targetPath = '/var/www', expandedList?: string[], merge = false) => {
+      const res = await getFileTreeApi(
+        targetPath,
+        expandedList ?? Array.from(expandedPaths),
+      );
+      if (!res.error && res.tree) {
+        if (merge) {
+          setDirTree((prev) => ({ ...prev, ...res.tree }));
+        } else {
+          setDirTree(res.tree);
+        }
+      }
+    },
+    [expandedPaths],
+  );
 
   const loadDirectory = useCallback(
     async (
@@ -210,14 +207,13 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
         setSearchResults([]);
       }
 
-      // Auto-expand ancestor folders in left tree
-      setExpandedPaths((prev) => {
-        const next = new Set(prev);
-        for (const ancestor of getAncestorPaths(resolvedPath)) {
-          next.add(ancestor);
-        }
-        return next;
-      });
+      // Auto-expand ancestor folders in left tree and ensure their Linux children are loaded
+      const nextExpanded = new Set(expandedPaths);
+      for (const ancestor of getAncestorPaths(resolvedPath)) {
+        nextExpanded.add(ancestor);
+      }
+      setExpandedPaths(nextExpanded);
+      void fetchTree(resolvedPath, Array.from(nextExpanded), true);
 
       if (pushHistory) {
         setHistory((prev) => {
@@ -230,12 +226,12 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
       }
       setLoading(false);
     },
-    [historyIndex],
+    [expandedPaths, fetchTree, historyIndex],
   );
 
   useEffect(() => {
     void loadDirectory('/var/www', { pushHistory: false });
-    void fetchTree();
+    void fetchTree('/var/www', ['/', '/var', '/var/www']);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -321,12 +317,15 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
   };
 
   const handleToggleTreeNode = (dirPath: string) => {
-    setExpandedPaths((prev) => {
-      const next = new Set(prev);
-      if (next.has(dirPath)) next.delete(dirPath);
-      else next.add(dirPath);
-      return next;
-    });
+    const isCurrentlyExpanded = expandedPaths.has(dirPath);
+    const next = new Set(expandedPaths);
+    if (isCurrentlyExpanded) {
+      next.delete(dirPath);
+    } else {
+      next.add(dirPath);
+      void fetchTree(dirPath, Array.from(next), true);
+    }
+    setExpandedPaths(next);
   };
 
   const handleBack = () => {
@@ -346,7 +345,7 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
   const handleReload = async () => {
     await Promise.all([
       loadDirectory(currentPath, { pushHistory: false }),
-      fetchTree(),
+      fetchTree(currentPath, Array.from(expandedPaths)),
     ]);
   };
 
@@ -401,7 +400,7 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
     }
     const [refreshData, treeRes] = await Promise.all([
       listFilesApi(currentPath),
-      getFileTreeApi(),
+      getFileTreeApi(currentPath, Array.from(expandedPaths)),
     ]);
     if (!refreshData.error) {
       setEntries(refreshData.entries ?? []);
@@ -428,15 +427,46 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
     });
   };
 
+  const openCodeEditorFor = async (entry: FileEntry) => {
+    setError(null);
+    const res = await readFileApi(entry.path);
+    if (res.error) {
+      setError(res.error);
+      return;
+    }
+    setModalActionDir(getParentDirectory(entry.path, '/') ?? '/');
+    setCodeEditTarget({
+      ...(res.entry ?? entry),
+      content: res.content ?? res.entry?.content ?? '',
+    });
+  };
+
+  const openHtmlEditorFor = async (entry: FileEntry) => {
+    setError(null);
+    const res = await readFileApi(entry.path);
+    if (res.error) {
+      setError(res.error);
+      return;
+    }
+    setModalActionDir(getParentDirectory(entry.path, '/') ?? '/');
+    setHtmlEditTarget({
+      ...(res.entry ?? entry),
+      content: res.content ?? res.entry?.content ?? '',
+    });
+  };
+
+  const openExtractFor = (entry: FileEntry) => {
+    setModalActionDir(getParentDirectory(entry.path, '/') ?? '/');
+    setExtractTarget(entry);
+  };
+
   const handleRowDoubleClick = (entry: FileEntry) => {
     if (entry.type === 'dir') {
       void loadDirectory(entry.path);
     } else if (entry.type === 'archive') {
-      setModalActionDir(getParentDirectory(entry.path, '/') ?? '/');
-      setExtractTarget(entry);
+      openExtractFor(entry);
     } else {
-      setModalActionDir(getParentDirectory(entry.path, '/') ?? '/');
-      setCodeEditTarget(entry);
+      void openCodeEditorFor(entry);
     }
   };
 
@@ -461,10 +491,15 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
     setContextMenu({ x: Math.max(12, x), y: Math.max(12, y), entry });
   };
 
-  const handleDownloadSelected = (targets: FileEntry[]) => {
+  const handleDownloadSelected = async (targets: FileEntry[]) => {
+    setError(null);
     for (const item of targets) {
       if (item.type !== 'dir') {
-        triggerFileDownload(item);
+        const res = await downloadFileApi(item.path, item.name);
+        if (res.error) {
+          setError(res.error);
+          break;
+        }
       }
     }
   };
@@ -472,21 +507,6 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
   const openRenameFor = (entry: FileEntry) => {
     setModalActionDir(getParentDirectory(entry.path, '/') ?? '/');
     setRenameTarget(entry);
-  };
-
-  const openCodeEditorFor = (entry: FileEntry) => {
-    setModalActionDir(getParentDirectory(entry.path, '/') ?? '/');
-    setCodeEditTarget(entry);
-  };
-
-  const openHtmlEditorFor = (entry: FileEntry) => {
-    setModalActionDir(getParentDirectory(entry.path, '/') ?? '/');
-    setHtmlEditTarget(entry);
-  };
-
-  const openExtractFor = (entry: FileEntry) => {
-    setModalActionDir(getParentDirectory(entry.path, '/') ?? '/');
-    setExtractTarget(entry);
   };
 
   const handleRestoreEntries = async (targets: FileEntry[]) => {
@@ -642,7 +662,7 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
             icon="download"
             label="Download"
             disabled={!canDownload}
-            onClick={() => handleDownloadSelected(selectedEntries)}
+            onClick={() => void handleDownloadSelected(selectedEntries)}
           />
 
           <span className="h-4 w-px bg-stone-200 dark:bg-white/[0.08] mx-1 hidden sm:inline-block" />
@@ -676,13 +696,13 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
             icon="file-code"
             label="Edit"
             disabled={!canEdit}
-            onClick={() => singleSelected && openCodeEditorFor(singleSelected)}
+            onClick={() => singleSelected && void openCodeEditorFor(singleSelected)}
           />
           <ToolbarButton
             icon="code"
             label="HTML Editor"
             disabled={!canEdit}
-            onClick={() => singleSelected && openHtmlEditorFor(singleSelected)}
+            onClick={() => singleSelected && void openHtmlEditorFor(singleSelected)}
           />
           <ToolbarButton
             icon="key"
@@ -1202,7 +1222,7 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
                     onClick={() => {
                       const target = contextMenu.entry;
                       setContextMenu(null);
-                      openCodeEditorFor(target);
+                      void openCodeEditorFor(target);
                     }}
                     className="w-full px-3 py-1.5 text-left flex items-center gap-2.5 text-stone-800 dark:text-[#F3F1EE] hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer"
                   >
@@ -1214,7 +1234,7 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
                     onClick={() => {
                       const target = contextMenu.entry;
                       setContextMenu(null);
-                      openHtmlEditorFor(target);
+                      void openHtmlEditorFor(target);
                     }}
                     className="w-full px-3 py-1.5 text-left flex items-center gap-2.5 text-stone-800 dark:text-[#F3F1EE] hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer"
                   >
@@ -1228,7 +1248,7 @@ export function FileManagerView({ serverName }: FileManagerViewProps) {
                 onClick={() => {
                   const target = contextMenu.entry;
                   setContextMenu(null);
-                  triggerFileDownload(target);
+                  void handleDownloadSelected([target]);
                 }}
                 className="w-full px-3 py-1.5 text-left flex items-center gap-2.5 text-stone-800 dark:text-[#F3F1EE] hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer"
               >

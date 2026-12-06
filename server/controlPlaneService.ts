@@ -29,9 +29,6 @@ import type {
 } from '../src/types/nexus.ts';
 import {
   generateNginxVhostConfig,
-  getWebsiteProjectRoot,
-  joinPosixPath,
-  normalizePosixPath,
   parseCronExpression,
   parseWebsiteAliases,
   parseWebsiteDomainLines,
@@ -55,7 +52,6 @@ import {
   mapDatabaseUserRow,
   mapDeploymentRow,
   mapFail2banRow,
-  mapFileRow,
   mapFirewallRuleRow,
   mapPhpVersionRow,
   mapRuntimeProcessRow,
@@ -68,13 +64,17 @@ import {
   timingSafeStringMatch,
   verifySecret,
 } from './db.ts';
+import {
+  getLinuxFileForDownload,
+  getLinuxFileTree,
+  listLinuxFiles,
+  mutateLinuxFiles,
+  readLinuxFileContent,
+  scaffoldWebsiteRootOnLinux,
+  searchLinuxFiles,
+} from './linuxFileManager.ts';
 
 type DbRow = Record<string, unknown>;
-
-const utf8Encoder = new TextEncoder();
-function byteLength(text: string): number {
-  return utf8Encoder.encode(text).length;
-}
 
 function formatNowTimestamp(): string {
   return new Date().toISOString().slice(0, 16).replace('T', ' ');
@@ -217,73 +217,6 @@ function generateTimeSeries(server: ServerNode, range: TimeRange): MetricSample[
     });
   }
   return samples;
-}
-
-/* --- SQLite File Tree Helpers --- */
-function ensureDirectoryScaffoldDb(targetDir: string, owner = 'www-data:www-data'): void {
-  const normalized = normalizePosixPath(targetDir);
-  if (normalized === '/') return;
-  const parts = normalized.split('/').filter(Boolean);
-  const insertOrIgnore = db.prepare(`
-    INSERT OR IGNORE INTO files (path, parent_dir, name, type, size_bytes, permissions, owner, modified_at, content, original_dir)
-    VALUES (?, ?, ?, 'dir', 4096, '0755', ?, ?, NULL, NULL)
-  `);
-  let current = '';
-  for (const part of parts) {
-    const parent = current || '/';
-    current = current ? `${current}/${part}` : `/${part}`;
-    insertOrIgnore.run(current, parent, part, owner, formatNowTimestamp());
-  }
-}
-
-function getParentDirFromPath(fullPath: string): string {
-  const normalized = normalizePosixPath(fullPath);
-  if (normalized === '/') return '/';
-  const idx = normalized.lastIndexOf('/');
-  return idx <= 0 ? '/' : normalized.slice(0, idx);
-}
-
-function cloneSubtreeDb(srcDir: string, destDir: string): void {
-  const prefix = `${srcDir}/`;
-  const rows = db
-    .prepare('SELECT * FROM files WHERE substr(path, 1, ?) = ?')
-    .all(prefix.length, prefix) as DbRow[];
-
-  const upsert = db.prepare(`
-    INSERT OR REPLACE INTO files (path, parent_dir, name, type, size_bytes, permissions, owner, modified_at, content, original_dir)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  for (const row of rows) {
-    const oldPath = String(row.path);
-    const suffix = oldPath.slice(srcDir.length);
-    const nextPath = `${destDir}${suffix}`;
-    const nextParent = getParentDirFromPath(nextPath);
-    upsert.run(
-      nextPath,
-      nextParent,
-      String(row.name),
-      String(row.type),
-      Number(row.size_bytes),
-      String(row.permissions),
-      String(row.owner),
-      formatNowTimestamp(),
-      row.content === null || row.content === undefined ? null : String(row.content),
-      row.original_dir ? String(row.original_dir) : null,
-    );
-  }
-}
-
-function removeSubtreeDb(targetDir: string): void {
-  const prefix = `${targetDir}/`;
-  db.prepare('DELETE FROM files WHERE substr(path, 1, ?) = ?').run(prefix.length, prefix);
-}
-
-function listDirEntriesDb(dirPath: string): FileEntry[] {
-  const rows = db
-    .prepare('SELECT * FROM files WHERE parent_dir = ? ORDER BY type = \'dir\' DESC, name ASC')
-    .all(dirPath) as DbRow[];
-  return rows.map(mapFileRow);
 }
 
 /* --- Auth, JWT & Refresh Token Management --- */
@@ -1444,88 +1377,44 @@ export function createWebsite(
     );
     site.id = String(insertSiteRes.lastInsertRowid);
 
-    const scaffoldRoot = getWebsiteProjectRoot(root);
-    ensureDirectoryScaffoldDb(scaffoldRoot);
-    ensureDirectoryScaffoldDb(root);
-
-    const existingCount = db
-      .prepare('SELECT COUNT(*) AS count FROM files WHERE parent_dir = ?')
-      .get(root) as { count: number };
-    if (existingCount.count === 0) {
-      const insertStarterFile = db.prepare(`
-        INSERT OR IGNORE INTO files (path, parent_dir, name, type, size_bytes, permissions, owner, modified_at, content, original_dir)
-        VALUES (?, ?, ?, 'file', ?, '0644', 'www-data:www-data', ?, ?, NULL)
-      `);
-      const nowStamp = formatNowTimestamp();
-
-      if (lang === 'nodejs') {
-        const portVal = appPort ?? 3001;
-        const pkgContent = JSON.stringify(
-          {
-            name: sanitizeIdentifierFromDomain(pathSlug),
-            version: '1.0.0',
-            private: true,
-            scripts: {
-              start: startCommand || 'node server.js',
-            },
+    const starterFiles: { name: string; content: string }[] = [];
+    if (lang === 'nodejs') {
+      const portVal = appPort ?? 3001;
+      const pkgContent = JSON.stringify(
+        {
+          name: sanitizeIdentifierFromDomain(pathSlug),
+          version: '1.0.0',
+          private: true,
+          scripts: {
+            start: startCommand || 'node server.js',
           },
-          null,
-          2,
-        );
-        const serverJsContent = `import http from 'node:http';\n\nconst port = Number(process.env.PORT || ${portVal});\nconst server = http.createServer((_req, res) => {\n  res.writeHead(200, { 'Content-Type': 'application/json' });\n  res.end(JSON.stringify({ service: '${cleanDomain}', runtime: 'Node.js ${runtimeVersion}', status: 'ok' }));\n});\n\nserver.listen(port, '127.0.0.1', () => {\n  console.log('${cleanDomain} listening on :' + port);\n});\n`;
-        insertStarterFile.run(
-          joinPosixPath(root, 'package.json'),
-          root,
-          'package.json',
-          byteLength(pkgContent),
-          nowStamp,
-          pkgContent,
-        );
-        insertStarterFile.run(
-          joinPosixPath(root, 'server.js'),
-          root,
-          'server.js',
-          byteLength(serverJsContent),
-          nowStamp,
-          serverJsContent,
-        );
-      } else if (lang === 'go') {
-        const portVal = appPort ?? 8080;
-        const goVerClean = runtimeVersion.replace(/[^0-9.]/g, '') || '1.24';
-        const goModContent = `module ${cleanDomain}\n\ngo ${goVerClean}\n`;
-        const mainGoContent = `package main\n\nimport (\n\t"fmt"\n\t"log"\n\t"net/http"\n)\n\nfunc main() {\n\thttp.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {\n\t\tfmt.Fprintf(w, "${cleanDomain} running on Go ${goVerClean}\\n")\n\t})\n\tlog.Fatal(http.ListenAndServe("127.0.0.1:${portVal}", nil))\n}\n`;
-        insertStarterFile.run(
-          joinPosixPath(root, 'go.mod'),
-          root,
-          'go.mod',
-          byteLength(goModContent),
-          nowStamp,
-          goModContent,
-        );
-        insertStarterFile.run(
-          joinPosixPath(root, 'main.go'),
-          root,
-          'main.go',
-          byteLength(mainGoContent),
-          nowStamp,
-          mainGoContent,
-        );
-      } else {
-        const entryFileName = php.startsWith('Static') ? 'index.html' : 'index.php';
-        const starterContent =
-          entryFileName === 'index.php'
-            ? `<?php\necho "Welcome to ${cleanDomain}";\n`
-            : `<!doctype html>\n<html>\n  <head><title>${cleanDomain}</title></head>\n  <body><h1>${cleanDomain} is live</h1></body>\n</html>\n`;
-        insertStarterFile.run(
-          joinPosixPath(root, entryFileName),
-          root,
-          entryFileName,
-          byteLength(starterContent),
-          nowStamp,
-          starterContent,
-        );
-      }
+        },
+        null,
+        2,
+      );
+      const serverJsContent = `import http from 'node:http';\n\nconst port = Number(process.env.PORT || ${portVal});\nconst server = http.createServer((_req, res) => {\n  res.writeHead(200, { 'Content-Type': 'application/json' });\n  res.end(JSON.stringify({ service: '${cleanDomain}', runtime: 'Node.js ${runtimeVersion}', status: 'ok' }));\n});\n\nserver.listen(port, '127.0.0.1', () => {\n  console.log('${cleanDomain} listening on :' + port);\n});\n`;
+      starterFiles.push(
+        { name: 'package.json', content: pkgContent },
+        { name: 'server.js', content: serverJsContent },
+      );
+    } else if (lang === 'go') {
+      const portVal = appPort ?? 8080;
+      const goVerClean = runtimeVersion.replace(/[^0-9.]/g, '') || '1.24';
+      const goModContent = `module ${cleanDomain}\n\ngo ${goVerClean}\n`;
+      const mainGoContent = `package main\n\nimport (\n\t"fmt"\n\t"log"\n\t"net/http"\n)\n\nfunc main() {\n\thttp.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {\n\t\tfmt.Fprintf(w, "${cleanDomain} running on Go ${goVerClean}\\n")\n\t})\n\tlog.Fatal(http.ListenAndServe("127.0.0.1:${portVal}", nil))\n}\n`;
+      starterFiles.push(
+        { name: 'go.mod', content: goModContent },
+        { name: 'main.go', content: mainGoContent },
+      );
+    } else {
+      const entryFileName = php.startsWith('Static') ? 'index.html' : 'index.php';
+      const starterContent =
+        entryFileName === 'index.php'
+          ? `<?php\necho "Welcome to ${cleanDomain}";\n`
+          : `<!doctype html>\n<html>\n  <head><title>${cleanDomain}</title></head>\n  <body><h1>${cleanDomain} is live</h1></body>\n</html>\n`;
+      starterFiles.push({ name: entryFileName, content: starterContent });
     }
+    scaffoldWebsiteRootOnLinux(root, starterFiles);
 
     if (ssl) {
       db.prepare(`
@@ -2633,38 +2522,20 @@ export function revokeToken(actor: UserAccount, id: string, ipAddress: string): 
   return true;
 }
 
-/* --- File Manager --- */
+/* --- File Manager (Real Linux OS Filesystem) --- */
 export function listFiles(requestedDir: string): {
   path?: string;
   entries?: FileEntry[];
   error?: string;
 } {
-  const check = validateFilePath('/', (requestedDir || '/var/www').trim());
-  if (!check.valid) return { error: check.error };
-  return {
-    path: check.normalizedPath,
-    entries: listDirEntriesDb(check.normalizedPath),
-  };
+  return listLinuxFiles(requestedDir);
 }
 
-export function getFileTree(): Record<string, { name: string; path: string }[]> {
-  const rows = db
-    .prepare("SELECT path, parent_dir, name FROM files WHERE type = 'dir' ORDER BY name ASC")
-    .all() as { path: string; parent_dir: string; name: string }[];
-
-  const tree: Record<string, { name: string; path: string }[]> = { '/': [] };
-  for (const r of rows) {
-    if (!validateFilePath('/', r.path).valid) continue;
-    if (!tree[r.path]) tree[r.path] = [];
-  }
-  for (const r of rows) {
-    if (!validateFilePath('/', r.path).valid || !validateFilePath('/', r.parent_dir).valid) {
-      continue;
-    }
-    if (!tree[r.parent_dir]) tree[r.parent_dir] = [];
-    tree[r.parent_dir].push({ name: r.name, path: r.path });
-  }
-  return tree;
+export function getFileTree(
+  focusDir = '/var/www',
+  expandedPaths: string[] = [],
+): Record<string, { name: string; path: string }[]> {
+  return getLinuxFileTree(focusDir, expandedPaths);
 }
 
 export function searchFiles(
@@ -2672,27 +2543,23 @@ export function searchFiles(
   scope: 'all' | 'current',
   dirPath: string,
 ): FileEntry[] {
-  const q = query.trim().toLowerCase();
-  const currentDir = normalizePosixPath(dirPath || '/var/www');
-  if (!q) {
-    return listDirEntriesDb(currentDir);
-  }
+  return searchLinuxFiles(query, scope, dirPath);
+}
 
-  const rows =
-    scope === 'current'
-      ? (db.prepare('SELECT * FROM files WHERE parent_dir = ?').all(currentDir) as DbRow[])
-      : (db.prepare('SELECT * FROM files').all() as DbRow[]);
+export function readFileContent(filePath: string): {
+  entry?: FileEntry;
+  content?: string;
+  error?: string;
+} {
+  return readLinuxFileContent(filePath);
+}
 
-  const results: FileEntry[] = [];
-  for (const row of rows) {
-    const entry = mapFileRow(row);
-    const parent = String(row.parent_dir);
-    if (!validateFilePath('/', parent).valid || !validateFilePath('/', entry.path).valid) continue;
-    if (entry.name.toLowerCase().includes(q) || entry.path.toLowerCase().includes(q)) {
-      results.push(entry);
-    }
-  }
-  return results;
+export function getFileDownload(filePath: string): {
+  filePath?: string;
+  fileName?: string;
+  error?: string;
+} {
+  return getLinuxFileForDownload(filePath);
 }
 
 export function mutateFiles(
@@ -2707,611 +2574,29 @@ export function mutateFiles(
     type?: 'file' | 'dir';
     content?: string;
     permissions?: string;
-    files?: { name: string; sizeBytes?: number; content?: string }[];
+    files?: { name: string; sizeBytes?: number; content?: string; contentBase64?: string }[];
     format?: 'zip' | 'tar.gz';
     archiveName?: string;
     permanent?: boolean;
   },
   ipAddress: string,
 ): { entries?: FileEntry[]; error?: string } {
-  const {
-    action,
-    dirPath,
-    name,
-    names,
-    newName,
-    targetDir,
-    type,
-    content,
-    permissions,
-    files,
-    format,
-    archiveName,
-    permanent,
-  } = payload;
-
-  const check = validateFilePath('/', String(dirPath || '/var/www'));
-  if (!check.valid) return { error: check.error };
-  const dir = check.normalizedPath;
-
-  const upsertFile = db.prepare(`
-    INSERT OR REPLACE INTO files (path, parent_dir, name, type, size_bytes, permissions, owner, modified_at, content, original_dir)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  if (action === 'create') {
-    const cleanName = String(name ?? '').trim();
-    if (!cleanName || cleanName.includes('/') || cleanName.includes('..')) {
-      return { error: 'Invalid file or directory name.' };
-    }
-    const fullPath = joinPosixPath(dir, cleanName);
-    const targetCheck = validateFilePath('/', fullPath);
-    if (!targetCheck.valid) return { error: targetCheck.error };
-
-    const entryType: FileEntry['type'] =
-      type === 'dir'
-        ? 'dir'
-        : cleanName.endsWith('.tar.gz') || cleanName.endsWith('.zip')
-          ? 'archive'
-          : 'file';
-    const perms = entryType === 'dir' ? '0755' : '0644';
-    const owner = dir.startsWith('/etc') ? 'root:root' : 'www-data:www-data';
-    const fileContent = entryType === 'dir' ? null : String(content ?? '');
-    const sizeBytes = entryType === 'dir' ? 4096 : byteLength(fileContent ?? '');
-
-    upsertFile.run(
-      fullPath,
-      dir,
-      cleanName,
-      entryType,
-      sizeBytes,
-      perms,
-      owner,
-      formatNowTimestamp(),
-      fileContent,
-      null,
-    );
-    appendAudit(actor, 'FILE_CREATE', fullPath, `Created ${entryType} (${perms})`, null, 'info', ipAddress);
-    return { entries: listDirEntriesDb(dir) };
-  }
-
-  if (action === 'upload') {
-    const incoming = Array.isArray(files) ? files : [];
-    if (incoming.length === 0) return { error: 'Select at least one file to upload.' };
-
-    db.exec('BEGIN IMMEDIATE;');
-    try {
-      for (const rawFile of incoming) {
-        const cleanName = String(rawFile?.name ?? '').trim();
-        if (!cleanName || cleanName.includes('/') || cleanName.includes('..')) {
-          db.exec('ROLLBACK;');
-          return { error: `Invalid uploaded filename "${cleanName}".` };
-        }
-        const fullPath = joinPosixPath(dir, cleanName);
-        const targetCheck = validateFilePath('/', fullPath);
-        if (!targetCheck.valid) {
-          db.exec('ROLLBACK;');
-          return { error: targetCheck.error };
-        }
-
-        const textContent = String(rawFile?.content ?? '');
-        const entryType: FileEntry['type'] =
-          cleanName.endsWith('.tar.gz') || cleanName.endsWith('.zip') ? 'archive' : 'file';
-        const sizeBytes =
-          typeof rawFile?.sizeBytes === 'number' && rawFile.sizeBytes >= 0
-            ? rawFile.sizeBytes
-            : byteLength(textContent);
-        const owner = dir.startsWith('/etc') ? 'root:root' : 'www-data:www-data';
-
-        upsertFile.run(
-          fullPath,
-          dir,
-          cleanName,
-          entryType,
-          sizeBytes,
-          '0644',
-          owner,
-          formatNowTimestamp(),
-          textContent,
-          null,
-        );
-        appendAudit(
-          actor,
-          'FILE_UPLOAD',
-          fullPath,
-          `Uploaded ${cleanName} (${sizeBytes} bytes)`,
-          null,
-          'info',
-          ipAddress,
-        );
-      }
-      db.exec('COMMIT;');
-    } catch (err) {
-      db.exec('ROLLBACK;');
-      throw err;
-    }
-    return { entries: listDirEntriesDb(dir) };
-  }
-
-  if (action === 'save') {
-    const targetRow = db
-      .prepare('SELECT * FROM files WHERE parent_dir = ? AND name = ? LIMIT 1')
-      .get(dir, String(name ?? '')) as DbRow | undefined;
-    if (!targetRow) return { error: 'File not found.' };
-    const target = mapFileRow(targetRow);
-    const targetCheck = validateFilePath('/', target.path);
-    if (!targetCheck.valid) return { error: targetCheck.error };
-
-    const nextContent = String(content ?? '');
-    const nextSize = byteLength(nextContent);
-    db.prepare('UPDATE files SET content = ?, size_bytes = ?, modified_at = ? WHERE path = ?').run(
-      nextContent,
-      nextSize,
-      formatNowTimestamp(),
-      target.path,
-    );
+  const result = mutateLinuxFiles(payload);
+  for (const audit of result.audits ?? []) {
     appendAudit(
       actor,
-      'FILE_EDIT',
-      target.path,
-      `Saved file contents (${nextSize} bytes)`,
+      audit.action,
+      audit.resource,
+      audit.details,
       null,
-      'info',
+      audit.severity,
       ipAddress,
     );
-    return { entries: listDirEntriesDb(dir) };
   }
-
-  if (action === 'rename') {
-    const oldName = String(name ?? '').trim();
-    const cleanNew = String(newName ?? '').trim();
-    if (!cleanNew || cleanNew.includes('/') || cleanNew.includes('..')) {
-      return { error: 'Invalid new name.' };
-    }
-    const targetRow = db
-      .prepare('SELECT * FROM files WHERE parent_dir = ? AND name = ? LIMIT 1')
-      .get(dir, oldName) as DbRow | undefined;
-    if (!targetRow) return { error: 'Entry not found.' };
-    const target = mapFileRow(targetRow);
-
-    if (oldName !== cleanNew) {
-      const collision = db
-        .prepare('SELECT 1 FROM files WHERE parent_dir = ? AND name = ? LIMIT 1')
-        .get(dir, cleanNew);
-      if (collision) return { error: `"${cleanNew}" already exists in this directory.` };
-    }
-
-    const oldPath = target.path;
-    const newPath = joinPosixPath(dir, cleanNew);
-    const oldCheck = validateFilePath('/', oldPath);
-    const newCheck = validateFilePath('/', newPath);
-    if (!oldCheck.valid) return { error: oldCheck.error };
-    if (!newCheck.valid) return { error: newCheck.error };
-
-    db.exec('BEGIN IMMEDIATE;');
-    try {
-      if (target.type === 'dir' && oldPath !== newPath) {
-        cloneSubtreeDb(oldPath, newPath);
-        removeSubtreeDb(oldPath);
-      }
-      db.prepare('DELETE FROM files WHERE path = ?').run(oldPath);
-      upsertFile.run(
-        newPath,
-        dir,
-        cleanNew,
-        target.type,
-        target.sizeBytes,
-        target.permissions,
-        target.owner,
-        formatNowTimestamp(),
-        target.content ?? null,
-        target.originalDir ?? null,
-      );
-      appendAudit(
-        actor,
-        'FILE_RENAME',
-        oldPath,
-        `Renamed to ${newPath}`,
-        null,
-        'info',
-        ipAddress,
-      );
-      db.exec('COMMIT;');
-    } catch (err) {
-      db.exec('ROLLBACK;');
-      throw err;
-    }
-    return { entries: listDirEntriesDb(dir) };
+  if (result.error) {
+    return { error: result.error };
   }
-
-  if (action === 'copy' || action === 'move') {
-    const selectedNames: string[] = Array.isArray(names)
-      ? names.map(String)
-      : name
-        ? [String(name)]
-        : [];
-    if (selectedNames.length === 0) return { error: 'Select at least one item.' };
-
-    const destCheck = validateFilePath('/', String(targetDir || ''));
-    if (!destCheck.valid) return { error: destCheck.error };
-    const destPath = destCheck.normalizedPath;
-
-    db.exec('BEGIN IMMEDIATE;');
-    try {
-      ensureDirectoryScaffoldDb(destPath);
-      for (const itemName of selectedNames) {
-        const entryRow = db
-          .prepare('SELECT * FROM files WHERE parent_dir = ? AND name = ? LIMIT 1')
-          .get(dir, itemName) as DbRow | undefined;
-        if (!entryRow) continue;
-        const entry = mapFileRow(entryRow);
-        if (!validateFilePath('/', entry.path).valid) {
-          db.exec('ROLLBACK;');
-          return {
-            error: `Restricted entry "${entry.path}" cannot be ${action === 'copy' ? 'copied' : 'moved'}.`,
-          };
-        }
-        const nextEntryPath = joinPosixPath(destPath, entry.name);
-        if (!validateFilePath('/', nextEntryPath).valid) {
-          db.exec('ROLLBACK;');
-          return { error: `Destination "${nextEntryPath}" is restricted.` };
-        }
-        if (
-          entry.type === 'dir' &&
-          (destPath === entry.path || destPath.startsWith(`${entry.path}/`))
-        ) {
-          db.exec('ROLLBACK;');
-          return {
-            error: `Cannot ${action} folder "${entry.name}" into itself or a subdirectory.`,
-          };
-        }
-
-        upsertFile.run(
-          nextEntryPath,
-          destPath,
-          entry.name,
-          entry.type,
-          entry.sizeBytes,
-          entry.permissions,
-          entry.owner,
-          formatNowTimestamp(),
-          entry.content ?? null,
-          entry.originalDir ?? null,
-        );
-        if (entry.type === 'dir') {
-          cloneSubtreeDb(entry.path, nextEntryPath);
-        }
-        if (action === 'move' && destPath !== dir) {
-          db.prepare('DELETE FROM files WHERE path = ?').run(entry.path);
-          if (entry.type === 'dir') {
-            removeSubtreeDb(entry.path);
-          }
-        }
-        appendAudit(
-          actor,
-          action === 'copy' ? 'FILE_COPY' : 'FILE_MOVE',
-          entry.path,
-          `${action === 'copy' ? 'Copied' : 'Moved'} to ${nextEntryPath}`,
-          null,
-          'info',
-          ipAddress,
-        );
-      }
-      db.exec('COMMIT;');
-    } catch (err) {
-      db.exec('ROLLBACK;');
-      throw err;
-    }
-    return { entries: listDirEntriesDb(dir) };
-  }
-
-  if (action === 'chmod') {
-    const selectedNames: string[] = Array.isArray(names)
-      ? names.map(String)
-      : name
-        ? [String(name)]
-        : [];
-    if (!/^0?[0-7]{3}$/.test(String(permissions ?? ''))) {
-      return { error: 'Permissions must be valid octal mode (e.g., 0644 or 0755).' };
-    }
-    const modeStr = String(permissions).padStart(4, '0');
-    let updated = 0;
-
-    db.exec('BEGIN IMMEDIATE;');
-    try {
-      for (const itemName of selectedNames) {
-        const targetRow = db
-          .prepare('SELECT * FROM files WHERE parent_dir = ? AND name = ? LIMIT 1')
-          .get(dir, itemName) as DbRow | undefined;
-        if (!targetRow) continue;
-        const target = mapFileRow(targetRow);
-        const targetCheck = validateFilePath('/', target.path);
-        if (!targetCheck.valid) {
-          db.exec('ROLLBACK;');
-          return { error: targetCheck.error };
-        }
-        db.prepare('UPDATE files SET permissions = ?, modified_at = ? WHERE path = ?').run(
-          modeStr,
-          formatNowTimestamp(),
-          target.path,
-        );
-        appendAudit(
-          actor,
-          'FILE_CHMOD',
-          target.path,
-          `Changed permissions to ${modeStr}`,
-          null,
-          'info',
-          ipAddress,
-        );
-        updated++;
-      }
-      if (updated === 0) {
-        db.exec('ROLLBACK;');
-        return { error: 'Entry not found.' };
-      }
-      db.exec('COMMIT;');
-    } catch (err) {
-      db.exec('ROLLBACK;');
-      throw err;
-    }
-    return { entries: listDirEntriesDb(dir) };
-  }
-
-  if (action === 'compress') {
-    const selectedNames: string[] = Array.isArray(names)
-      ? names.map(String)
-      : name
-        ? [String(name)]
-        : [];
-    const ext = format === 'zip' ? '.zip' : '.tar.gz';
-    const rawArchive = String(
-      archiveName || (selectedNames.length === 1 ? selectedNames[0] : 'archive'),
-    ).trim();
-    const baseArchive = rawArchive.replace(/\.(tar\.gz|tgz|zip)$/i, '') || 'archive';
-    const finalArchiveName = `${baseArchive}${ext}`;
-    if (finalArchiveName.includes('/') || finalArchiveName.includes('..')) {
-      return { error: 'Invalid archive name.' };
-    }
-    const fullPath = joinPosixPath(dir, finalArchiveName);
-    const targetCheck = validateFilePath('/', fullPath);
-    if (!targetCheck.valid) return { error: targetCheck.error };
-
-    upsertFile.run(
-      fullPath,
-      dir,
-      finalArchiveName,
-      'archive',
-      Math.max(4096, selectedNames.length * 14336),
-      '0644',
-      'www-data:www-data',
-      formatNowTimestamp(),
-      null,
-      null,
-    );
-    appendAudit(
-      actor,
-      'FILE_COMPRESS',
-      fullPath,
-      `Compressed ${selectedNames.join(', ') || 'items'} into ${finalArchiveName}`,
-      null,
-      'info',
-      ipAddress,
-    );
-    return { entries: listDirEntriesDb(dir) };
-  }
-
-  if (action === 'extract') {
-    const targetRow = db
-      .prepare('SELECT * FROM files WHERE parent_dir = ? AND name = ? LIMIT 1')
-      .get(dir, String(name ?? '')) as DbRow | undefined;
-    if (!targetRow) return { error: 'Archive not found.' };
-    const target = mapFileRow(targetRow);
-    const destCheck = validateFilePath('/', String(targetDir || dir));
-    if (!destCheck.valid) return { error: destCheck.error };
-    const destPath = destCheck.normalizedPath;
-
-    const folderSlug = target.name.replace(/\.(tar\.gz|tgz|zip)$/i, '') || 'extracted';
-    const extractedDirPath = joinPosixPath(destPath, folderSlug);
-    if (!validateFilePath('/', extractedDirPath).valid) {
-      return { error: 'Extraction target path is restricted.' };
-    }
-
-    db.exec('BEGIN IMMEDIATE;');
-    try {
-      ensureDirectoryScaffoldDb(destPath);
-      upsertFile.run(
-        extractedDirPath,
-        destPath,
-        folderSlug,
-        'dir',
-        4096,
-        '0755',
-        'www-data:www-data',
-        formatNowTimestamp(),
-        null,
-        null,
-      );
-      const existingChild = db
-        .prepare('SELECT COUNT(*) AS count FROM files WHERE parent_dir = ?')
-        .get(extractedDirPath) as { count: number };
-      if (existingChild.count === 0) {
-        upsertFile.run(
-          joinPosixPath(extractedDirPath, 'README.txt'),
-          extractedDirPath,
-          'README.txt',
-          'file',
-          128,
-          '0644',
-          'www-data:www-data',
-          formatNowTimestamp(),
-          `Extracted from ${target.name} on ${formatNowTimestamp()}\n`,
-          null,
-        );
-      }
-      appendAudit(
-        actor,
-        'FILE_EXTRACT',
-        target.path,
-        `Extracted archive into ${extractedDirPath}`,
-        null,
-        'info',
-        ipAddress,
-      );
-      db.exec('COMMIT;');
-    } catch (err) {
-      db.exec('ROLLBACK;');
-      throw err;
-    }
-    return { entries: listDirEntriesDb(dir) };
-  }
-
-  if (action === 'delete') {
-    const selectedNames: string[] = Array.isArray(names)
-      ? names.map(String)
-      : name
-        ? [String(name)]
-        : [];
-    if (selectedNames.length === 0) return { error: 'Select at least one item to delete.' };
-    const skipTrash = Boolean(permanent) || dir === '/.trash';
-
-    db.exec('BEGIN IMMEDIATE;');
-    try {
-      for (const itemName of selectedNames) {
-        const targetRow = db
-          .prepare('SELECT * FROM files WHERE parent_dir = ? AND name = ? LIMIT 1')
-          .get(dir, itemName) as DbRow | undefined;
-        if (!targetRow) continue;
-        const target = mapFileRow(targetRow);
-        const targetCheck = validateFilePath('/', target.path);
-        if (!targetCheck.valid) {
-          db.exec('ROLLBACK;');
-          return { error: targetCheck.error };
-        }
-
-        if (!skipTrash) {
-          ensureDirectoryScaffoldDb('/.trash', 'root:root');
-          const trashPath = joinPosixPath('/.trash', target.name);
-          upsertFile.run(
-            trashPath,
-            '/.trash',
-            target.name,
-            target.type,
-            target.sizeBytes,
-            target.permissions,
-            target.owner,
-            formatNowTimestamp(),
-            target.content ?? null,
-            dir,
-          );
-          if (target.type === 'dir') {
-            cloneSubtreeDb(target.path, trashPath);
-            removeSubtreeDb(target.path);
-          }
-        } else if (target.type === 'dir') {
-          removeSubtreeDb(target.path);
-        }
-
-        db.prepare('DELETE FROM files WHERE path = ?').run(target.path);
-        appendAudit(
-          actor,
-          skipTrash ? 'FILE_DELETE_PERMANENT' : 'FILE_TRASH',
-          target.path,
-          skipTrash ? 'Permanently deleted file system entry' : 'Moved entry to /.trash',
-          null,
-          skipTrash ? 'high-risk' : 'warning',
-          ipAddress,
-        );
-      }
-      db.exec('COMMIT;');
-    } catch (err) {
-      db.exec('ROLLBACK;');
-      throw err;
-    }
-    return { entries: listDirEntriesDb(dir) };
-  }
-
-  if (action === 'restore') {
-    const selectedNames: string[] = Array.isArray(names)
-      ? names.map(String)
-      : name
-        ? [String(name)]
-        : [];
-
-    db.exec('BEGIN IMMEDIATE;');
-    try {
-      for (const itemName of selectedNames) {
-        const targetRow = db
-          .prepare("SELECT * FROM files WHERE parent_dir = '/.trash' AND name = ? LIMIT 1")
-          .get(itemName) as DbRow | undefined;
-        if (!targetRow) continue;
-        const target = mapFileRow(targetRow);
-        const restoreDir = target.originalDir || '/var/www';
-        if (!validateFilePath('/', restoreDir).valid) continue;
-
-        ensureDirectoryScaffoldDb(restoreDir);
-        const restoredPath = joinPosixPath(restoreDir, target.name);
-        upsertFile.run(
-          restoredPath,
-          restoreDir,
-          target.name,
-          target.type,
-          target.sizeBytes,
-          target.permissions,
-          target.owner,
-          formatNowTimestamp(),
-          target.content ?? null,
-          null,
-        );
-        if (target.type === 'dir') {
-          cloneSubtreeDb(target.path, restoredPath);
-          removeSubtreeDb(target.path);
-        }
-        db.prepare('DELETE FROM files WHERE path = ?').run(target.path);
-        appendAudit(
-          actor,
-          'FILE_RESTORE',
-          restoredPath,
-          `Restored from /.trash to ${restoreDir}`,
-          null,
-          'info',
-          ipAddress,
-        );
-      }
-      db.exec('COMMIT;');
-    } catch (err) {
-      db.exec('ROLLBACK;');
-      throw err;
-    }
-    return { entries: listDirEntriesDb(dir) };
-  }
-
-  if (action === 'empty-trash') {
-    db.exec('BEGIN IMMEDIATE;');
-    try {
-      const trashItems = listDirEntriesDb('/.trash');
-      for (const item of trashItems) {
-        if (item.type === 'dir') removeSubtreeDb(item.path);
-      }
-      db.prepare("DELETE FROM files WHERE parent_dir = '/.trash'").run();
-      appendAudit(
-        actor,
-        'FILE_EMPTY_TRASH',
-        '/.trash',
-        'Emptied Trash permanently',
-        null,
-        'high-risk',
-        ipAddress,
-      );
-      db.exec('COMMIT;');
-    } catch (err) {
-      db.exec('ROLLBACK;');
-      throw err;
-    }
-    return { entries: listDirEntriesDb(dir) };
-  }
-
-  return { error: 'Unsupported file manager action.' };
+  return { entries: result.entries ?? [] };
 }
 
 /* --- Allowlisted Virtual Terminal --- */
@@ -3373,7 +2658,8 @@ export function execTerminalCommand(
     output =
       'Netid  State   Recv-Q  Send-Q  Local Address:Port   Peer Address:Port\ntcp    LISTEN  0       511     0.0.0.0:80           0.0.0.0:*\ntcp    LISTEN  0       511     0.0.0.0:443          0.0.0.0:*\ntcp    LISTEN  0       128     10.12.0.14:22        0.0.0.0:*';
   } else if (cmd.startsWith('ls')) {
-    const entries = listDirEntriesDb('/var/www');
+    const lsRes = listLinuxFiles('/var/www');
+    const entries = lsRes.entries ?? [];
     output = entries
       .map(
         (f) => `${f.permissions} ${f.owner.padEnd(18)} ${String(f.sizeBytes).padStart(8)} ${f.name}`,

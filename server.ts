@@ -30,6 +30,7 @@ import {
   execTerminalCommand,
   getAppState,
   getAuthStatus,
+  getFileDownload,
   getFileTree,
   getTelemetry,
   healthCheckServer,
@@ -39,6 +40,7 @@ import {
   logoutSession,
   mutateFiles,
   phpAction,
+  readFileContent,
   refreshAccessSession,
   removeFirewallRule,
   removeServer,
@@ -654,8 +656,34 @@ async function startServer(): Promise<void> {
     res.json(result);
   });
 
-  app.get('/api/files/tree', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
-    res.json({ tree: getFileTree() });
+  app.get('/api/files/tree', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const focusPath = String(req.query.path || '/var/www');
+    const expanded = String(req.query.expanded || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    res.json({ tree: getFileTree(focusPath, expanded) });
+  });
+
+  app.get('/api/files/read', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const filePath = String(req.query.path || '');
+    const result = readFileContent(filePath);
+    if (result.error) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/files/download', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const filePath = String(req.query.path || '');
+    const result = getFileDownload(filePath);
+    if (result.error || !result.filePath || !result.fileName) {
+      res.status(400).json({ error: result.error || 'File cannot be downloaded.' });
+      return;
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.download(result.filePath, result.fileName);
   });
 
   app.get('/api/files/search', requireAuth, (req: AuthenticatedRequest, res: Response) => {

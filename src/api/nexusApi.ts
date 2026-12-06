@@ -560,11 +560,75 @@ export function listFilesApi(dirPath: string): Promise<{
   return apiRequest<{ path?: string; entries?: FileEntry[] }>(`/api/files?${qs}`);
 }
 
-export function getFileTreeApi(): Promise<{
+export function getFileTreeApi(
+  dirPath = '/var/www',
+  expandedPaths: string[] = [],
+): Promise<{
   tree?: Record<string, { name: string; path: string }[]>;
   error?: string;
 }> {
-  return apiRequest<{ tree?: Record<string, { name: string; path: string }[]> }>('/api/files/tree');
+  const params = new URLSearchParams({ path: dirPath });
+  if (expandedPaths.length > 0) {
+    params.set('expanded', expandedPaths.join(','));
+  }
+  return apiRequest<{ tree?: Record<string, { name: string; path: string }[]> }>(
+    `/api/files/tree?${params.toString()}`,
+  );
+}
+
+export function readFileApi(filePath: string): Promise<{
+  entry?: FileEntry;
+  content?: string;
+  error?: string;
+}> {
+  const qs = new URLSearchParams({ path: filePath }).toString();
+  return apiRequest<{ entry?: FileEntry; content?: string }>(`/api/files/read?${qs}`);
+}
+
+export async function downloadFileApi(
+  filePath: string,
+  fileName: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  const performFetch = async (allowRefresh: boolean): Promise<Response> => {
+    const headers = new Headers();
+    if (authToken) {
+      headers.set('Authorization', `Bearer ${authToken}`);
+    }
+    const qs = new URLSearchParams({ path: filePath }).toString();
+    const res = await fetch(`/api/files/download?${qs}`, {
+      credentials: 'same-origin',
+      headers,
+    });
+    if (res.status === 401 && allowRefresh) {
+      const refreshed = await refreshSessionApi();
+      if (refreshed?.token) {
+        return performFetch(false);
+      }
+      authToken = null;
+      if (unauthorizedHandler) unauthorizedHandler();
+    }
+    return res;
+  };
+
+  try {
+    const res = await performFetch(true);
+    if (!res.ok) {
+      const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+      return { error: errJson?.error || `Download failed (${res.status})` };
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = fileName;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    return { ok: true };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Download failed.' };
+  }
 }
 
 export function searchFilesApi(
@@ -586,7 +650,7 @@ export interface FileMutationPayload {
   type?: 'file' | 'dir';
   content?: string;
   permissions?: string;
-  files?: { name: string; sizeBytes?: number; content?: string }[];
+  files?: { name: string; sizeBytes?: number; content?: string; contentBase64?: string }[];
   format?: 'zip' | 'tar.gz';
   archiveName?: string;
   permanent?: boolean;
