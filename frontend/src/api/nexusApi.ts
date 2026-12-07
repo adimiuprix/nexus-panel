@@ -1,0 +1,651 @@
+import type {
+  AlertRuleThresholds,
+  AppStatePayload,
+  BackupArchive,
+  CronJob,
+  DeploymentRecord,
+  Fail2banJail,
+  FileEntry,
+  FirewallRule,
+  MetricSample,
+  PhpVersionEntry,
+  RuntimeProcess,
+  SitePreset,
+  SslCertificate,
+  SystemService,
+  TimeRange,
+  UserAccount,
+  UserRole,
+  VpsHost,
+  WebServerEngine,
+  Website,
+  WebsiteLanguage,
+} from '../types/nexus';
+
+let authToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+let refreshPromise: Promise<RefreshSessionResponse | null> | null = null;
+
+const TOKEN_STORAGE_KEY = 'nexus-access-token';
+
+export function setAuthToken(token: string | null): void {
+  authToken = token;
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getAuthToken(): string | null {
+  return authToken;
+}
+
+export function loadStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+export interface AuthStatusResponse {
+  setupRequired: boolean;
+  envPasscodeConfigured: boolean;
+  defaultEmail: string;
+}
+
+export interface RefreshSessionResponse {
+  user: UserAccount;
+  token: string;
+}
+
+export async function refreshSessionApi(): Promise<RefreshSessionResponse | null> {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+  refreshPromise = (async () => {
+    try {
+      const res = await fetch('/api/auth/refresh', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+      });
+      if (!res.ok) {
+        authToken = null;
+        return null;
+      }
+      const data = (await res.json()) as { user?: UserAccount; token?: string };
+      if (!data.user || !data.token) {
+        authToken = null;
+        return null;
+      }
+      authToken = data.token;
+      return { user: data.user, token: data.token };
+    } catch {
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
+async function apiRequest<T>(
+  url: string,
+  options: RequestInit = {},
+  allowRefresh = true,
+): Promise<T & { error?: string }> {
+  const isAuthEndpoint =
+    url.startsWith('/api/auth/login') ||
+    url.startsWith('/api/auth/setup') ||
+    url.startsWith('/api/auth/refresh') ||
+    url.startsWith('/api/auth/status') ||
+    url.startsWith('/api/auth/logout');
+
+  const headers = new Headers(options.headers);
+  if (options.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (authToken) {
+    headers.set('Authorization', `Bearer ${authToken}`);
+  }
+
+  const res = await fetch(url, {
+    ...options,
+    credentials: 'same-origin',
+    headers,
+  });
+
+  if (res.status === 401 && !isAuthEndpoint) {
+    if (allowRefresh) {
+      const refreshed = await refreshSessionApi();
+      if (refreshed?.token) {
+        return apiRequest<T>(url, options, false);
+      }
+    }
+    authToken = null;
+    if (unauthorizedHandler) {
+      unauthorizedHandler();
+    }
+  }
+
+  let data: (T & { error?: string }) | null = null;
+  try {
+    data = (await res.json()) as T & { error?: string };
+  } catch {
+    data = null;
+  }
+
+  if (!res.ok) {
+    return {
+      ...(data ?? ({} as T)),
+      error: data?.error || `Request failed (${res.status})`,
+    } as T & { error?: string };
+  }
+
+  return (data ?? ({} as T)) as T & { error?: string };
+}
+
+/* --- Auth --- */
+export function fetchAuthStatus(): Promise<AuthStatusResponse & { error?: string }> {
+  return apiRequest<AuthStatusResponse>('/api/auth/status');
+}
+
+export function setupInitialAdminApi(payload: {
+  email: string;
+  password: string;
+  twoFactorCode?: string;
+}): Promise<{ user?: UserAccount; token?: string; error?: string }> {
+  return apiRequest<{ user?: UserAccount; token?: string }>('/api/auth/setup', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function loginApi(payload: {
+  email: string;
+  password: string;
+  twoFactorCode?: string;
+}): Promise<{ user?: UserAccount; token?: string; error?: string }> {
+  return apiRequest<{ user?: UserAccount; token?: string }>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function logoutApi(): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>('/api/auth/logout', {
+    method: 'POST',
+    headers: {
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+  });
+}
+
+export function toggle2faApi(enabled: boolean): Promise<{ user?: UserAccount; error?: string }> {
+  return apiRequest<{ user?: UserAccount }>('/api/auth/2fa', {
+    method: 'POST',
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+/* --- State & Telemetry --- */
+export function fetchAppStateApi(): Promise<AppStatePayload & { error?: string }> {
+  return apiRequest<AppStatePayload>('/api/state');
+}
+
+export function fetchTelemetryApi(
+  range: TimeRange,
+): Promise<{ host?: VpsHost; series?: MetricSample[]; error?: string }> {
+  const qs = new URLSearchParams({ range }).toString();
+  return apiRequest<{ host?: VpsHost; series?: MetricSample[] }>(`/api/telemetry?${qs}`);
+}
+
+/* --- Alerts & Services --- */
+export function ackAlertApi(id: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/alerts/${encodeURIComponent(id)}/acknowledge`, {
+    method: 'POST',
+  });
+}
+
+export function saveThresholdsApi(
+  next: AlertRuleThresholds,
+): Promise<{ alertThresholds?: AlertRuleThresholds; error?: string }> {
+  return apiRequest<{ alertThresholds?: AlertRuleThresholds }>('/api/alerts/thresholds', {
+    method: 'PATCH',
+    body: JSON.stringify(next),
+  });
+}
+
+export function serviceActionApi(
+  name: string,
+  action: 'start' | 'stop' | 'restart' | 'reload' | 'toggle-boot',
+): Promise<{ service?: SystemService; error?: string }> {
+  return apiRequest<{ service?: SystemService }>(
+    `/api/services/${encodeURIComponent(name)}/${encodeURIComponent(action)}`,
+    {
+      method: 'POST',
+    },
+  );
+}
+
+/* --- Websites --- */
+export function createWebsiteApi(payload: {
+  domainInput: string;
+  documentRoot: string;
+  description: string;
+  webServer: WebServerEngine;
+  language?: WebsiteLanguage;
+  runtimeVersion?: string;
+  appPort?: number | null;
+  startCommand?: string | null;
+  phpVersion: string;
+  sitePreset: SitePreset;
+  proxyTarget?: string;
+  sslEnabled: boolean;
+  forceHttps: boolean;
+  enableLogs: boolean;
+  ftp: { create: boolean; username?: string; password?: string };
+  database: {
+    engine: 'Not create' | 'MySQL' | 'MariaDB' | 'PostgreSQL';
+    name?: string;
+    username?: string;
+    password?: string;
+    charset?: string;
+  };
+}): Promise<{ website?: Website; error?: string }> {
+  return apiRequest<{ website?: Website }>('/api/websites', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateWebsiteApi(
+  id: string,
+  patch: {
+    vhostConfig?: string;
+    language?: WebsiteLanguage;
+    runtimeVersion?: string;
+    appPort?: number | null;
+    startCommand?: string | null;
+    phpVersion?: string;
+    status?: 'active' | 'suspended';
+    redirect?: { sourcePath: string; targetUrl: string; statusCode: 301 | 302 };
+  },
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/websites/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteWebsiteApi(id: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/websites/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+/* --- PHP & Runtime Processes --- */
+export function phpActionApi(payload: {
+  version: string;
+  action?: 'install' | 'remove' | 'toggle-fpm' | 'reload-fpm';
+  extensionName?: string;
+  phpIniSnippet?: string;
+  setDefault?: boolean;
+  fpmSettings?: {
+    memoryLimit?: string;
+    maxExecutionTime?: number;
+    uploadMaxFilesize?: string;
+    pmMode?: 'dynamic' | 'ondemand' | 'static';
+    pmMaxChildren?: number;
+  };
+}): Promise<{ phpVersions?: PhpVersionEntry[]; error?: string }> {
+  return apiRequest<{ phpVersions?: PhpVersionEntry[] }>('/api/runtimes/php', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function runtimeProcessActionApi(
+  id: string,
+  action: 'start' | 'stop' | 'restart',
+): Promise<{ process?: RuntimeProcess; error?: string }> {
+  return apiRequest<{ process?: RuntimeProcess }>(
+    `/api/runtimes/process/${encodeURIComponent(id)}/action`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    },
+  );
+}
+
+/* --- Databases --- */
+export function createDatabaseApi(payload: {
+  name: string;
+  engine: 'MySQL' | 'MariaDB' | 'PostgreSQL';
+  username: string;
+  password: string;
+}): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>('/api/databases', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function backupDatabaseApi(id: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/databases/${encodeURIComponent(id)}/backup`, {
+    method: 'POST',
+  });
+}
+
+export function deleteDatabaseApi(id: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/databases/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+/* --- Security (Firewall, Fail2ban, SSL) --- */
+export function toggleFirewallApi(): Promise<{ enabled?: boolean; error?: string }> {
+  return apiRequest<{ enabled?: boolean }>('/api/firewall/toggle', { method: 'POST' });
+}
+
+export function addFirewallRuleApi(payload: {
+  port: string;
+  protocol: 'TCP' | 'UDP' | 'ANY';
+  action: 'ALLOW' | 'DENY';
+  sourceIp: string;
+  comment: string;
+  allowLockoutRisk?: boolean;
+}): Promise<{
+  rule?: FirewallRule;
+  error?: string;
+  requiresConfirmation?: boolean;
+  warning?: string;
+}> {
+  return apiRequest<{
+    rule?: FirewallRule;
+    requiresConfirmation?: boolean;
+    warning?: string;
+  }>('/api/firewall/rules', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function removeFirewallRuleApi(id: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/firewall/rules/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function unbanIpApi(
+  jailId: string,
+  ip: string,
+): Promise<{ jail?: Fail2banJail; error?: string }> {
+  return apiRequest<{ jail?: Fail2banJail }>(
+    `/api/fail2ban/${encodeURIComponent(jailId)}/unban`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ ip }),
+    },
+  );
+}
+
+export function issueSslApi(
+  domain: string,
+  keyType: string,
+): Promise<{ certificate?: SslCertificate; error?: string }> {
+  return apiRequest<{ certificate?: SslCertificate }>('/api/ssl', {
+    method: 'POST',
+    body: JSON.stringify({ domain, keyType }),
+  });
+}
+
+export function renewSslApi(id: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/ssl/${encodeURIComponent(id)}/renew`, {
+    method: 'POST',
+  });
+}
+
+export function deleteSslApi(id: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/ssl/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+/* --- Deployments --- */
+export function createDeploymentApi(payload: {
+  appName: string;
+  framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python' | 'Go';
+  repository: string;
+  branch: string;
+  buildCommand: string;
+  deployCommand: string;
+}): Promise<{ deployment?: DeploymentRecord; error?: string }> {
+  return apiRequest<{ deployment?: DeploymentRecord }>('/api/deployments', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function triggerDeployApi(id: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/deployments/${encodeURIComponent(id)}/trigger`, {
+    method: 'POST',
+  });
+}
+
+export function rollbackDeploymentApi(id: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/deployments/${encodeURIComponent(id)}/rollback`, {
+    method: 'POST',
+  });
+}
+
+/* --- Cron & Backups --- */
+export function createCronApi(payload: {
+  name: string;
+  expression: string;
+  command: string;
+  user: string;
+}): Promise<{ cronJob?: CronJob; error?: string }> {
+  return apiRequest<{ cronJob?: CronJob }>('/api/cron', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function toggleCronApi(id: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/cron/${encodeURIComponent(id)}/toggle`, {
+    method: 'POST',
+  });
+}
+
+export function deleteCronApi(id: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/cron/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function createBackupApi(payload: {
+  backupType: 'Full Server' | 'Website' | 'Database';
+  storageLocation: 'Local Storage' | 'S3-Compatible' | 'SFTP Remote';
+}): Promise<{ archive?: BackupArchive; error?: string }> {
+  return apiRequest<{ archive?: BackupArchive }>('/api/backups', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function restoreBackupApi(id: string): Promise<{ message?: string; error?: string }> {
+  return apiRequest<{ message?: string }>(`/api/backups/${encodeURIComponent(id)}/restore`, {
+    method: 'POST',
+  });
+}
+
+export function deleteBackupApi(id: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/backups/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+/* --- API Tokens --- */
+export function createTokenApi(
+  name: string,
+  role: UserRole,
+): Promise<{ plaintextOnce?: string; error?: string }> {
+  return apiRequest<{ plaintextOnce?: string }>('/api/tokens', {
+    method: 'POST',
+    body: JSON.stringify({ name, role }),
+  });
+}
+
+export function revokeTokenApi(id: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/tokens/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+/* --- File Manager --- */
+export function listFilesApi(dirPath: string): Promise<{
+  path?: string;
+  entries?: FileEntry[];
+  error?: string;
+}> {
+  const qs = new URLSearchParams({ path: dirPath }).toString();
+  return apiRequest<{ path?: string; entries?: FileEntry[] }>(`/api/files?${qs}`);
+}
+
+export function getFileTreeApi(
+  dirPath = '/var/www',
+  expandedPaths: string[] = [],
+): Promise<{
+  tree?: Record<string, { name: string; path: string }[]>;
+  error?: string;
+}> {
+  const params = new URLSearchParams({ path: dirPath });
+  if (expandedPaths.length > 0) {
+    params.set('expanded', expandedPaths.join(','));
+  }
+  return apiRequest<{ tree?: Record<string, { name: string; path: string }[]> }>(
+    `/api/files/tree?${params.toString()}`,
+  );
+}
+
+export function readFileApi(filePath: string): Promise<{
+  entry?: FileEntry;
+  content?: string;
+  error?: string;
+}> {
+  const qs = new URLSearchParams({ path: filePath }).toString();
+  return apiRequest<{ entry?: FileEntry; content?: string }>(`/api/files/read?${qs}`);
+}
+
+export async function downloadFileApi(
+  filePath: string,
+  fileName: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  const performFetch = async (allowRefresh: boolean): Promise<Response> => {
+    const headers = new Headers();
+    if (authToken) {
+      headers.set('Authorization', `Bearer ${authToken}`);
+    }
+    const qs = new URLSearchParams({ path: filePath }).toString();
+    const res = await fetch(`/api/files/download?${qs}`, {
+      credentials: 'same-origin',
+      headers,
+    });
+    if (res.status === 401 && allowRefresh) {
+      const refreshed = await refreshSessionApi();
+      if (refreshed?.token) {
+        return performFetch(false);
+      }
+      authToken = null;
+      if (unauthorizedHandler) unauthorizedHandler();
+    }
+    return res;
+  };
+
+  try {
+    const res = await performFetch(true);
+    if (!res.ok) {
+      const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+      return { error: errJson?.error || `Download failed (${res.status})` };
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = fileName;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    return { ok: true };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Download failed.' };
+  }
+}
+
+export function searchFilesApi(
+  query: string,
+  scope: 'all' | 'current',
+  dirPath: string,
+): Promise<{ entries?: FileEntry[]; error?: string }> {
+  const qs = new URLSearchParams({ q: query, scope, path: dirPath }).toString();
+  return apiRequest<{ entries?: FileEntry[] }>(`/api/files/search?${qs}`);
+}
+
+export interface FileMutationPayload {
+  action: string;
+  dirPath?: string;
+  name?: string;
+  names?: string[];
+  newName?: string;
+  targetDir?: string;
+  type?: 'file' | 'dir';
+  content?: string;
+  permissions?: string;
+  files?: { name: string; sizeBytes?: number; content?: string; contentBase64?: string }[];
+  format?: 'zip' | 'tar.gz';
+  archiveName?: string;
+  permanent?: boolean;
+}
+
+export function mutateFilesApi(
+  payload: FileMutationPayload,
+): Promise<{ entries?: FileEntry[]; error?: string }> {
+  return apiRequest<{ entries?: FileEntry[] }>('/api/files/mutate', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+/* --- Terminal & Diagnostics --- */
+export function execTerminalCommandApi(
+  command: string,
+): Promise<{ output?: string; error?: string }> {
+  return apiRequest<{ output?: string }>('/api/terminal/exec', {
+    method: 'POST',
+    body: JSON.stringify({ command }),
+  });
+}
+
+export function runDiagnosticsApi(
+  question: string,
+  focus: 'infrastructure_root_cause' | 'security_hardening' | 'webserver_tuning',
+): Promise<{ analysis?: string; error?: string }> {
+  return apiRequest<{ analysis?: string }>('/api/ai/diagnose', {
+    method: 'POST',
+    body: JSON.stringify({ question, focus }),
+  });
+}

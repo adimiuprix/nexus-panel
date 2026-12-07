@@ -1,0 +1,74 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: "Urbanist", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-sans: "Urbanist", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+    --nexus-canvas: #F7F6F3;
+    --nexus-surface: #FFFFFF;
+    --nexus-surface-subtle: #EFECE7;
+    --nexus-border: #E5E2DC;
+    --nexus-accent: #EA4C18;
+    --nexus-accent-hover: #D43F0E;
+  }
+
+  .dark {
+    --nexus-canvas: #0C0C0D;
+    --nexus-surface: #151517;
+    --nexus-surface-subtle: #1D1D20;
+    --nexus-border: rgba(255, 255, 255, 0.08);
+    --nexus-accent: #EA4C18;
+    --nexus-accent-hover: #FF5D26;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, kbd, samp, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.kovra-hero-card {
+  background: linear-gradient(135deg, #F05A22 0%, #D84312 62%, #C6370B 100%);
+  box-shadow: 0 14px 36px -12px rgba(234, 76, 24, 0.45);
+}
+
+/* Subtle custom scrollbars for dense panels & terminals */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(142, 141, 138, 0.32);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(142, 141, 138, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
