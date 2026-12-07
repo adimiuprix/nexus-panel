@@ -7,6 +7,7 @@ export {
   parseWebsiteDomainLines,
   sanitizeIdentifierFromDomain,
   validateDomainName,
+  validateDomainOrWildcard,
   validateFilePath,
   validateIpAddress,
   validateNginxConfigSyntax,

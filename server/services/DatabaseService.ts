@@ -2,9 +2,13 @@ import path from 'node:path';
 import { execSql, getMap, hashSecret, mapDatabaseRow, runInTransaction } from '../db';
 import {
   createBackupArchiveOnDisk,
+  dropDatabaseOnOs,
+  normalizeDatabaseEngine,
+  provisionDatabaseOnOs,
   resolveBackupStorageDir,
   runSafeCommand,
   vpsShell,
+  type SupportedDbEngine,
 } from '../linuxShell';
 import { buildLiveVpsHost } from '../metrics';
 import type { UserAccount } from '../types';
@@ -26,48 +30,41 @@ export class DatabaseService extends BaseService {
     }
     const cleanUser = (payload.username ?? '').trim();
     if (cleanUser && !/^[a-zA-Z][a-zA-Z0-9_]{1,32}$/.test(cleanUser)) {
-      return { error: 'Database username must use letters, numbers, and underscores only.' };
+      return { error: 'Database username must be 2-32 characters (letters, numbers, underscores).' };
     }
-    if (!payload.password || payload.password.length < 8) {
+    if (!payload.password || payload.password.length < 8 || /[\0\r\n]/.test(payload.password)) {
       return { error: 'Database user password must be at least 8 characters (stored hashed on server).' };
     }
 
-    const host = buildLiveVpsHost();
-    const dbEngine = payload.engine || 'PostgreSQL';
-    const version =
-      dbEngine === 'PostgreSQL' ? '16.4' : dbEngine === 'MariaDB' ? '11.4.3' : '8.0.40';
-    const port = dbEngine === 'PostgreSQL' ? 5432 : 3306;
-    const rawCharset = (payload.charset || (dbEngine === 'PostgreSQL' ? 'UTF8' : 'utf8mb4')).trim();
-    const charset = /^[a-zA-Z0-9_-]+$/.test(rawCharset)
-      ? rawCharset
-      : dbEngine === 'PostgreSQL'
-        ? 'UTF8'
-        : 'utf8mb4';
-
-    let osNote = 'panel state';
-    if (dbEngine === 'PostgreSQL') {
-      const ready = await runSafeCommand('pg_isready', ['-q']);
-      if (ready.success) {
-        const res = await runSafeCommand('createdb', ['-E', charset, cleanName]);
-        if (res.success) osNote = `created PostgreSQL DB ${cleanName}`;
-      }
-    } else {
-      const ping = await runSafeCommand('mysqladmin', ['ping', '--silent']);
-      if (ping.success) {
-        const cliBin = dbEngine === 'MariaDB' ? 'mariadb' : 'mysql';
-        const res = await runSafeCommand(cliBin, [
-          '-e',
-          `CREATE DATABASE IF NOT EXISTS \`${cleanName}\` CHARACTER SET ${charset};`,
-        ]);
-        if (res.success) osNote = `created ${dbEngine} DB ${cleanName}`;
-      }
+    const dbEngine: SupportedDbEngine =
+      normalizeDatabaseEngine(payload.engine) ??
+      (payload.engine ? (null as unknown as SupportedDbEngine) : 'PostgreSQL');
+    if (!dbEngine) {
+      return { error: 'Database engine must be MySQL, MariaDB, or PostgreSQL.' };
     }
+
+    const existing = getMap('SELECT id FROM databases WHERE LOWER(name) = LOWER(?) AND engine = ? LIMIT 1', [
+      cleanName,
+      dbEngine,
+    ]);
+    if (existing) {
+      return { error: `${dbEngine} database "${cleanName}" already exists.` };
+    }
+
+    const host = buildLiveVpsHost();
+    const osResult = await provisionDatabaseOnOs({
+      engine: dbEngine,
+      name: cleanName,
+      username: cleanUser || undefined,
+      password: payload.password,
+      charset: payload.charset,
+    });
 
     runInTransaction(() => {
       execSql(
         `INSERT INTO databases (name, engine, version, size_mb, tables_count, charset, port, host, status, last_backup_at)
-         VALUES (?, ?, ?, 12, 0, ?, ?, ?, 'running', NULL)`,
-        [cleanName, dbEngine, version, charset, port, host.ipAddress],
+         VALUES (?, ?, ?, 12, 0, ?, ?, '127.0.0.1', 'running', NULL)`,
+        [cleanName, dbEngine, osResult.version, osResult.charset, osResult.port],
       );
 
       if (cleanUser) {
@@ -88,7 +85,7 @@ export class DatabaseService extends BaseService {
         actor,
         'DATABASE_CREATE',
         cleanName,
-        `Created ${dbEngine} database on ${host.hostname} (${osNote}; credentials hashed)`,
+        `Created ${dbEngine} database on ${host.hostname} (${osResult.note}; credentials hashed)`,
         'info',
         ipAddress,
       );
@@ -177,27 +174,15 @@ export class DatabaseService extends BaseService {
     const row = getMap('SELECT * FROM databases WHERE id = ?', [numericId]);
     if (!row) return false;
     const removed = mapDatabaseRow(row);
-    const cleanName = /^[a-zA-Z][a-zA-Z0-9_]{1,48}$/.test(removed.name) ? removed.name : '';
-
-    if (cleanName) {
-      if (removed.engine === 'PostgreSQL') {
-        const ready = await runSafeCommand('pg_isready', ['-q']);
-        if (ready.success) await runSafeCommand('dropdb', ['--if-exists', cleanName]);
-      } else {
-        const ping = await runSafeCommand('mysqladmin', ['ping', '--silent']);
-        if (ping.success) {
-          const cliBin = removed.engine === 'MariaDB' ? 'mariadb' : 'mysql';
-          await runSafeCommand(cliBin, ['-e', `DROP DATABASE IF EXISTS \`${cleanName}\`;`]);
-        }
-      }
-    }
+    const engine = normalizeDatabaseEngine(removed.engine) ?? 'MySQL';
+    const dropRes = await dropDatabaseOnOs(removed.name, engine);
 
     execSql('DELETE FROM databases WHERE id = ?', [numericId]);
     this.appendAudit(
       actor,
       'DATABASE_DELETE',
       removed.name,
-      `Dropped ${removed.engine} database`,
+      `Dropped ${removed.engine} database (${dropRes.note})`,
       'high-risk',
       ipAddress,
     );

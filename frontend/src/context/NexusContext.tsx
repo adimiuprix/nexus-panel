@@ -670,7 +670,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       const data = await issueSslApi(domain, keyType);
       if (data.error) return { error: data.error };
       await fetchState();
-      pushToast(`Issued Let's Encrypt certificate for ${domain}.`);
+      pushToast(data.note || `Issued SSL certificate for ${domain}.`);
       return {};
     },
     [fetchState, pushToast],

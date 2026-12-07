@@ -1,11 +1,15 @@
 import { execSql, getMap, hashSecret, mapWebsiteRow, runInTransaction } from '../db';
 import { scaffoldWebsiteRootOnLinux } from '../linuxFileManager';
 import {
+  normalizeDatabaseEngine,
+  provisionDatabaseOnOs,
   provisionSslCertificateOnOs,
   removeNginxVhostOnOs,
+  resolveDatabaseDefaults,
   resolvePhpFpmSocketPath,
   syncNginxVhostOnOs,
   type SslProvisionResult,
+  type SupportedDbEngine,
 } from '../linuxShell';
 import { buildLiveVpsHost } from '../metrics';
 import {
@@ -149,27 +153,53 @@ export class WebsiteService extends BaseService {
 
     let createdDbName: string | null = null;
     let dbToCreate: {
-      engine: string;
+      engine: SupportedDbEngine;
       name: string;
       user: string;
       password: string;
       charset: string;
+      port: number;
+      version: string;
+      envConnection: 'mysql' | 'pgsql';
+      dsnProtocol: 'mysql' | 'postgresql';
     } | null = null;
 
     if (payload.database?.engine && payload.database.engine !== 'Not create') {
-      const dbEngine = payload.database.engine;
+      const dbEngine = normalizeDatabaseEngine(payload.database.engine);
+      if (!dbEngine) {
+        return { error: 'Database engine must be MySQL, MariaDB, or PostgreSQL.' };
+      }
       const dbName = payload.database.name?.trim() || sanitizeIdentifierFromDomain(pathSlug);
-      const dbUser = payload.database.username?.trim() || dbName;
+      const dbUser = (payload.database.username?.trim() || dbName).slice(0, 32);
       const dbPassword = payload.database.password ?? '';
       if (!/^[a-zA-Z][a-zA-Z0-9_]{1,48}$/.test(dbName)) {
         return { error: 'Database name must start with a letter and use letters, numbers, or underscores only.' };
       }
-      if (dbPassword.length < 8) {
-        return { error: 'Database password must be at least 8 characters.' };
+      if (!/^[a-zA-Z][a-zA-Z0-9_]{1,32}$/.test(dbUser)) {
+        return { error: 'Database username must be 2-32 characters (letters, numbers, underscores).' };
       }
-      const dbCharset =
-        payload.database.charset || (dbEngine === 'PostgreSQL' ? 'UTF8' : 'utf8mb4');
-      dbToCreate = { engine: dbEngine, name: dbName, user: dbUser, password: dbPassword, charset: dbCharset };
+      if (dbPassword.length < 8 || /[\0\r\n]/.test(dbPassword)) {
+        return { error: 'Database password must be at least 8 characters without control characters.' };
+      }
+      const existingDb = getMap(
+        'SELECT id FROM databases WHERE LOWER(name) = LOWER(?) AND engine = ? LIMIT 1',
+        [dbName, dbEngine],
+      );
+      if (existingDb) {
+        return { error: `${dbEngine} database "${dbName}" already exists.` };
+      }
+      const dbDefaults = resolveDatabaseDefaults(dbEngine, payload.database.charset);
+      dbToCreate = {
+        engine: dbEngine,
+        name: dbName,
+        user: dbUser,
+        password: dbPassword,
+        charset: dbDefaults.charset,
+        port: dbDefaults.port,
+        version: dbDefaults.version,
+        envConnection: dbDefaults.envConnection,
+        dsnProtocol: dbDefaults.dsnProtocol,
+      };
       createdDbName = `${dbEngine}: ${dbName}`;
     }
 
@@ -193,6 +223,21 @@ export class WebsiteService extends BaseService {
     const sslProvision: SslProvisionResult | null = ssl
       ? await provisionSslCertificateOnOs(cleanDomain, 'ECDSA P-256', cleanAliases)
       : null;
+
+    const dbProvision = dbToCreate
+      ? await provisionDatabaseOnOs({
+          engine: dbToCreate.engine,
+          name: dbToCreate.name,
+          username: dbToCreate.user,
+          password: dbToCreate.password,
+          charset: dbToCreate.charset,
+        })
+      : null;
+    if (dbToCreate && dbProvision) {
+      dbToCreate.version = dbProvision.version;
+      dbToCreate.charset = dbProvision.charset;
+      dbToCreate.port = dbProvision.port;
+    }
 
     const phpSocketPath =
       lang === 'php' && !php.startsWith('Static') ? resolvePhpFpmSocketPath(runtimeVersion) : undefined;
@@ -245,17 +290,10 @@ export class WebsiteService extends BaseService {
 
     const siteId = runInTransaction(() => {
       if (dbToCreate) {
-        const version =
-          dbToCreate.engine === 'PostgreSQL'
-            ? '16.4'
-            : dbToCreate.engine === 'MariaDB'
-              ? '11.4.3'
-              : '8.0.40';
-        const port = dbToCreate.engine === 'PostgreSQL' ? 5432 : 3306;
         execSql(
           `INSERT INTO databases (name, engine, version, size_mb, tables_count, charset, port, host, status, last_backup_at)
-           VALUES (?, ?, ?, 12, 0, ?, ?, ?, 'running', NULL)`,
-          [dbToCreate.name, dbToCreate.engine, version, dbToCreate.charset, port, host.ipAddress],
+           VALUES (?, ?, ?, 12, 0, ?, ?, '127.0.0.1', 'running', NULL)`,
+          [dbToCreate.name, dbToCreate.engine, dbToCreate.version, dbToCreate.charset, dbToCreate.port],
         );
         execSql(
           `INSERT INTO database_users (username, engine, host_scope, password_hash, privileges_json, databases_json)
@@ -349,7 +387,7 @@ export class WebsiteService extends BaseService {
 
     site.id = String(siteId);
 
-    const starterFiles: { name: string; content: string }[] = [];
+    const starterFiles: { name: string; content: string; mode?: number }[] = [];
     if (lang === 'nodejs') {
       const portVal = appPort ?? 3001;
       const startCmd = startCommand || 'node server.js';
@@ -390,6 +428,29 @@ export class WebsiteService extends BaseService {
           : `<!doctype html>\n<html>\n  <head><title>${cleanDomain}</title></head>\n  <body><h1>${cleanDomain} is live</h1></body>\n</html>\n`;
       starterFiles.push({ name: entryFileName, content: starterContent });
     }
+    if (dbToCreate) {
+      const encodedUser = encodeURIComponent(dbToCreate.user);
+      const encodedPass = encodeURIComponent(dbToCreate.password);
+      const dsn = `${dbToCreate.dsnProtocol}://${encodedUser}:${encodedPass}@127.0.0.1:${dbToCreate.port}/${dbToCreate.name}`;
+      const envLines = [
+        `APP_NAME="${cleanDomain}"`,
+        `APP_URL="${ssl ? 'https' : 'http'}://${cleanDomain}"`,
+        `DB_CONNECTION=${dbToCreate.envConnection}`,
+        `DB_ENGINE=${dbToCreate.engine}`,
+        'DB_HOST=127.0.0.1',
+        `DB_PORT=${dbToCreate.port}`,
+        `DB_DATABASE=${dbToCreate.name}`,
+        `DB_USERNAME=${dbToCreate.user}`,
+        `DB_PASSWORD="${dbToCreate.password.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$')}"`,
+        `DB_CHARSET=${dbToCreate.charset}`,
+        `DATABASE_URL="${dsn}"`,
+      ];
+      starterFiles.push({
+        name: '.env',
+        content: `${envLines.join('\n')}\n`,
+        mode: 0o600,
+      });
+    }
     scaffoldWebsiteRootOnLinux(root, starterFiles);
 
     const nginxSync =
@@ -403,7 +464,7 @@ export class WebsiteService extends BaseService {
         : lang === 'go'
           ? `Go ${runtimeVersion} (:${appPort})`
           : `PHP ${runtimeVersion}`;
-    const dbNote = createdDbName ? `, db: ${createdDbName}` : '';
+    const dbNote = createdDbName ? `, db: ${createdDbName} (${dbProvision?.note ?? 'saved'})` : '';
     const ftpNote = createdFtp ? `, ftp: ${createdFtp.username}` : '';
     const sslNote = sslProvision ? `, ssl: ${sslProvision.certPath}` : '';
 

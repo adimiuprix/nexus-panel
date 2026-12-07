@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type { Fail2banJail, FirewallRule, SslCertificate } from '../../types/nexus';
+import { validateDomainOrWildcard } from '../../utils/nexusRules';
 import { AiDiagnosticsPanel } from '../AiDiagnosticsPanel';
 import { ConfirmDangerModal } from '../ConfirmDangerModal';
 import {
@@ -65,6 +66,9 @@ export function SecurityView({
   const [sslDomain, setSslDomain] = useState('');
   const [sslKeyType, setSslKeyType] = useState('ECDSA P-256');
   const [sslError, setSslError] = useState<string | null>(null);
+  const [isIssuingSsl, setIsIssuingSsl] = useState(false);
+  const [busySslId, setBusySslId] = useState<string | null>(null);
+  const [deleteSslTarget, setDeleteSslTarget] = useState<SslCertificate | null>(null);
 
   const handleAddRule = async (e: FormEvent) => {
     e.preventDefault();
@@ -90,22 +94,47 @@ export function SecurityView({
 
   const handleIssueSsl = async (e: FormEvent) => {
     e.preventDefault();
-    setSslError(null);
-    const res = await onIssueSsl(sslDomain, sslKeyType);
-    if (res.error) {
-      setSslError(res.error);
+    const trimmed = sslDomain.trim().toLowerCase();
+    const check = validateDomainOrWildcard(trimmed);
+    if (!check.valid) {
+      setSslError(check.error || 'Enter a valid domain name.');
       return;
     }
-    setSslDomain('');
+    if (sslCertificates.some((c) => c.domain.toLowerCase() === trimmed)) {
+      setSslError(`SSL certificate for "${trimmed}" already exists. Use Renew Now instead.`);
+      return;
+    }
+
+    setSslError(null);
+    setIsIssuingSsl(true);
+    try {
+      const res = await onIssueSsl(trimmed, sslKeyType);
+      if (res.error) {
+        setSslError(res.error);
+        return;
+      }
+      setSslDomain('');
+    } finally {
+      setIsIssuingSsl(false);
+    }
   };
 
   if (mode === 'ssl') {
+    const trimmedSslInput = sslDomain.trim().toLowerCase();
+    const liveSlug = trimmedSslInput.replace(/^\*\./, '');
+
     const sslColumns: DataTableColumn<SslCertificate>[] = [
       {
         key: 'domain',
         header: 'Domain',
         cellClassName: 'font-mono text-xs font-semibold text-slate-900 dark:text-slate-100',
         render: (cert) => cert.domain,
+      },
+      {
+        key: 'path',
+        header: 'Nginx SSL Path',
+        cellClassName: 'font-mono text-[11px] text-slate-500 dark:text-slate-400',
+        render: (cert) => `/etc/nginx/ssl/${cert.domain.replace(/^\*\./, '')}/`,
       },
       {
         key: 'issuer',
@@ -137,14 +166,27 @@ export function SecurityView({
         align: 'right',
         render: (cert) => (
           <div className="inline-flex items-center gap-1.5">
-            <ActionButton variant="secondary" size="xs" onClick={() => onRenewSsl(cert.id)}>
-              Renew Now
+            <ActionButton
+              variant="secondary"
+              size="xs"
+              disabled={busySslId === cert.id}
+              onClick={async () => {
+                setBusySslId(cert.id);
+                try {
+                  await onRenewSsl(cert.id);
+                } finally {
+                  setBusySslId(null);
+                }
+              }}
+            >
+              {busySslId === cert.id ? 'Renewing…' : 'Renew Now'}
             </ActionButton>
             <IconActionButton
               icon="trash"
               tone="danger"
+              disabled={busySslId === cert.id}
               label={`Delete SSL for ${cert.domain}`}
-              onClick={() => onDeleteSsl(cert.id)}
+              onClick={() => setDeleteSslTarget(cert)}
             />
           </div>
         ),
@@ -155,7 +197,7 @@ export function SecurityView({
       <div className="space-y-6">
         <PageHeader
           title="SSL / TLS Certificates"
-          description="Issue Let's Encrypt certificates, monitor expiration windows, and trigger instant ACME renewals."
+          description="Issue Certbot / TLS certificates into /etc/nginx/ssl/<domain>/, sync matching Nginx virtual hosts, and trigger renewals."
         />
 
         <PanelCard>
@@ -170,7 +212,10 @@ export function SecurityView({
               mono
               placeholder="secure.example.com"
               value={sslDomain}
-              onChange={(e) => setSslDomain(e.target.value)}
+              onChange={(e) => {
+                setSslDomain(e.target.value);
+                if (sslError) setSslError(null);
+              }}
               wrapperClassName="flex-1"
             />
             <SelectInput
@@ -184,10 +229,15 @@ export function SecurityView({
                 { value: 'RSA 4096', label: 'RSA 4096' },
               ]}
             />
-            <ActionButton type="submit" variant="primary" size="md">
-              Generate Let&apos;s Encrypt SSL
+            <ActionButton type="submit" variant="primary" size="md" disabled={isIssuingSsl}>
+              {isIssuingSsl ? 'Provisioning SSL…' : "Generate Let's Encrypt SSL"}
             </ActionButton>
           </form>
+          {liveSlug && (
+            <p className="mt-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              Target files: /etc/nginx/ssl/{liveSlug}/fullchain.pem &amp; /etc/nginx/ssl/{liveSlug}/privkey.key
+            </p>
+          )}
         </PanelCard>
         {sslError && <p className="text-xs text-red-600 dark:text-red-400">{sslError}</p>}
 
@@ -196,6 +246,26 @@ export function SecurityView({
           data={sslCertificates}
           keyExtractor={(cert) => cert.id}
           emptyMessage="No SSL certificates issued yet."
+        />
+
+        <ConfirmDangerModal
+          open={Boolean(deleteSslTarget)}
+          title="Delete SSL Certificate"
+          targetName={deleteSslTarget?.domain ?? ''}
+          impactDescription={`Removes /etc/nginx/ssl/${deleteSslTarget?.domain.replace(/^\*\./, '') ?? ''}/ certificate files and disables HTTPS on any matching Nginx virtual host.`}
+          confirmLabel="Delete Certificate"
+          onCancel={() => setDeleteSslTarget(null)}
+          onConfirm={async () => {
+            if (!deleteSslTarget) return;
+            const targetId = deleteSslTarget.id;
+            setDeleteSslTarget(null);
+            setBusySslId(targetId);
+            try {
+              await onDeleteSsl(targetId);
+            } finally {
+              setBusySslId(null);
+            }
+          }}
         />
       </div>
     );

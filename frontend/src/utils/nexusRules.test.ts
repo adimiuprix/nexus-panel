@@ -168,14 +168,17 @@ test('generateNginxVhostConfig produces valid Nginx configuration accepted by sy
     phpSocketPath: '/var/run/php/php8.4-fpm.sock',
     sslEnabled: true,
     sslCertPath: '/etc/nginx/ssl/php-custom.example.com/fullchain.pem',
-    sslKeyPath: '/etc/nginx/ssl/php-custom.example.com/privkey.pem',
+    sslKeyPath: '/etc/nginx/ssl/php-custom.example.com/privkey.key',
   });
   assert.equal(validateNginxConfigSyntax(phpCustomPaths).valid, true);
   assert.match(phpCustomPaths, /root \/www\/wwwroot\/php-custom\.example\.com;/);
   assert.match(phpCustomPaths, /index index\.php index\.html index\.htm;/);
+  assert.match(phpCustomPaths, /listen \[::\]:443 ssl http2;/);
   assert.match(phpCustomPaths, /fastcgi_pass unix:\/var\/run\/php\/php8\.4-fpm\.sock;/);
   assert.match(phpCustomPaths, /ssl_certificate \/etc\/nginx\/ssl\/php-custom\.example\.com\/fullchain\.pem;/);
-  assert.match(phpCustomPaths, /ssl_certificate_key \/etc\/nginx\/ssl\/php-custom\.example\.com\/privkey\.pem;/);
+  assert.match(phpCustomPaths, /ssl_certificate_key \/etc\/nginx\/ssl\/php-custom\.example\.com\/privkey\.key;/);
+  assert.match(phpCustomPaths, /ssl_prefer_server_ciphers on;/);
+  assert.match(phpCustomPaths, /access_log \/var\/log\/nginx\/php-custom\.example\.com-access\.log;/);
 
   const nodeVhost = generateNginxVhostConfig({
     domain: 'node.example.com',
@@ -188,9 +191,10 @@ test('generateNginxVhostConfig produces valid Nginx configuration accepted by sy
   assert.equal(validateNginxConfigSyntax(nodeVhost).valid, true);
   assert.match(nodeVhost, /index index\.html index\.htm;/);
   assert.match(nodeVhost, /proxy_pass http:\/\/127\.0\.0\.1:3001;/);
+  assert.match(nodeVhost, /proxy_set_header X-Forwarded-Host \$host;/);
   assert.match(nodeVhost, /proxy_set_header Upgrade \$http_upgrade;/);
   assert.match(nodeVhost, /ssl_certificate \/etc\/nginx\/ssl\/node\.example\.com\/fullchain\.pem;/);
-  assert.match(nodeVhost, /ssl_certificate_key \/etc\/nginx\/ssl\/node\.example\.com\/privkey\.pem;/);
+  assert.match(nodeVhost, /ssl_certificate_key \/etc\/nginx\/ssl\/node\.example\.com\/privkey\.key;/);
 
   const goVhost = generateNginxVhostConfig({
     domain: 'edge.example.com',
@@ -205,7 +209,7 @@ test('generateNginxVhostConfig produces valid Nginx configuration accepted by sy
   assert.match(goVhost, /proxy_pass http:\/\/127\.0\.0\.1:8080;/);
   assert.match(goVhost, /proxy_set_header Upgrade \$http_upgrade;/);
   assert.match(goVhost, /ssl_certificate \/etc\/nginx\/ssl\/edge\.example\.com\/fullchain\.pem;/);
-  assert.match(goVhost, /ssl_certificate_key \/etc\/nginx\/ssl\/edge\.example\.com\/privkey\.pem;/);
+  assert.match(goVhost, /ssl_certificate_key \/etc\/nginx\/ssl\/edge\.example\.com\/privkey\.key;/);
 });
 
 test('validateNginxConfigSyntax catches missing semicolons and unclosed braces', () => {

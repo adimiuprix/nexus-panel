@@ -373,7 +373,9 @@ export function generateNginxVhostConfig(options: {
   const certSlug = options.domain.replace(/^\*\./, '');
   const cleanRoot = normalizePosixPath(options.documentRoot || `/www/wwwroot/${certSlug}`);
   const ports = options.ports && options.ports.length > 0 ? options.ports : [80];
-  const httpListens = ports.map((p) => `    listen ${p};`).join('\n');
+  const httpListens = ports
+    .map((p) => `    listen ${p};\n    listen [::]:${p};`)
+    .join('\n');
   const lang: WebsiteLanguage =
     options.language ?? (options.phpVersion.startsWith('None') ? 'nodejs' : 'php');
   const isStatic = lang === 'php' && options.phpVersion.startsWith('Static');
@@ -386,7 +388,7 @@ export function generateNginxVhostConfig(options: {
   const proxyTarget = (options.proxyTarget || defaultUpstream).replace(/\/+$/, '');
   const phpSocket = options.phpSocketPath || `/run/php/php${options.phpVersion}-fpm.sock`;
   const sslCertPath = options.sslCertPath || `/etc/nginx/ssl/${certSlug}/fullchain.pem`;
-  const sslKeyPath = options.sslKeyPath || `/etc/nginx/ssl/${certSlug}/privkey.pem`;
+  const sslKeyPath = options.sslKeyPath || `/etc/nginx/ssl/${certSlug}/privkey.key`;
   const indexLine =
     lang === 'php' && !isStatic && !isProxy
       ? '    index index.php index.html index.htm;'
@@ -394,7 +396,15 @@ export function generateNginxVhostConfig(options: {
   const logsBlock =
     options.enableLogs === false
       ? `    access_log off;\n    error_log /dev/null crit;`
-      : `    access_log /var/log/nginx/${certSlug}.access.log;\n    error_log /var/log/nginx/${certSlug}.error.log warn;`;
+      : `    access_log /var/log/nginx/${certSlug}-access.log;\n    error_log /var/log/nginx/${certSlug}-error.log;`;
+  const securityHeadersBlock = options.sslEnabled
+    ? `    add_header X-Frame-Options "SAMEORIGIN";
+    add_header X-Content-Type-Options "nosniff";
+    add_header X-XSS-Protection "1; mode=block";
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;`
+    : `    add_header X-Frame-Options "SAMEORIGIN";
+    add_header X-Content-Type-Options "nosniff";
+    add_header X-XSS-Protection "1; mode=block";`;
 
   const tryFilesLine =
     options.sitePreset === 'SPA (React / Vue)' || isStatic
@@ -407,14 +417,20 @@ export function generateNginxVhostConfig(options: {
     location / {
         proxy_pass ${proxyTarget};
         proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
+
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 60s;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+
+        proxy_connect_timeout 60s;
         proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
     }`
     : isStatic
       ? `    location / {
@@ -449,6 +465,7 @@ ${httpListens}
 
     return `${redirectServer}server {
 ${extraHttpListen}    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
     server_name ${serverNames};
 
     root ${cleanRoot};
@@ -457,6 +474,9 @@ ${indexLine}
     ssl_certificate ${sslCertPath};
     ssl_certificate_key ${sslKeyPath};
     ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+
+${securityHeadersBlock}
 
 ${logsBlock}
 
@@ -470,6 +490,8 @@ ${httpListens}
 
     root ${cleanRoot};
 ${indexLine}
+
+${securityHeadersBlock}
 
 ${logsBlock}
 

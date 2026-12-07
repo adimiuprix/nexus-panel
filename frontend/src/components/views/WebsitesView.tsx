@@ -284,7 +284,7 @@ export function WebsitesView({
       }
       if (dbEngine !== 'Not create' && !dbManuallyEdited) {
         setDbName(slug);
-        setDbUsername(slug);
+        setDbUsername(slug.slice(0, 32));
       }
     }
   };
@@ -985,7 +985,7 @@ export function WebsitesView({
                     if (next !== 'Not create' && !dbName) {
                       const slug = sanitizeIdentifierFromDomain(deriveHostSlug());
                       setDbName(slug);
-                      setDbUsername(slug);
+                      setDbUsername(slug.slice(0, 32));
                     }
                   }}
                   className={SELECT_CLASS}
@@ -1076,11 +1076,13 @@ export function WebsitesView({
                         {dbEngine === 'PostgreSQL' ? (
                           <>
                             <option value="UTF8">UTF8</option>
+                            <option value="LATIN1">LATIN1</option>
                             <option value="SQL_ASCII">SQL_ASCII</option>
                           </>
                         ) : (
                           <>
                             <option value="utf8mb4">utf8mb4</option>
+                            <option value="utf8mb3">utf8mb3</option>
                             <option value="utf8">utf8</option>
                             <option value="latin1">latin1</option>
                           </>
@@ -1257,7 +1259,7 @@ export function WebsitesView({
       {editingSite && (
         <CodeEditorPanel
           title={`Virtual Host Configuration · ${editingSite.domain}`}
-          subtitle="Syntax validation runs automatically before applying changes."
+          subtitle={`/etc/nginx/sites-available/${editingSite.domain.replace(/^\*\./, '_wildcard_.')} — Syntax validation runs automatically before applying changes.`}
           value={vhostDraft}
           onChange={setVhostDraft}
           ariaLabel="Virtual Host Nginx Configuration"

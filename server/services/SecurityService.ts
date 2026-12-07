@@ -12,12 +12,18 @@ import {
   findBinary,
   isSystemdAvailable,
   provisionSslCertificateOnOs,
+  readCertificateMetadataOnOs,
   removeSslCertificateOnOs,
   resolvePhpFpmSocketPath,
   runSafeCommand,
+  syncCertbotLiveFilesToNginxSsl,
   syncNginxVhostOnOs,
 } from '../linuxShell';
-import { generateNginxVhostConfig, validateDomainName, validatePortRule } from '../nexusRules';
+import {
+  generateNginxVhostConfig,
+  validateDomainOrWildcard,
+  validatePortRule,
+} from '../nexusRules';
 import type { Fail2banJail, FirewallRule, SslCertificate, UserAccount, WebsiteLanguage } from '../types';
 import { BaseService } from './BaseService';
 
@@ -195,10 +201,22 @@ export class SecurityService extends BaseService {
   }
 
   async issueSsl(actor: UserAccount, domain: string, keyType: string, ipAddress: string) {
-    const check = validateDomainName(domain);
-    if (!check.valid) return { error: check.error };
     const cleanDomain = domain.trim().toLowerCase();
-    const cleanKeyType = keyType || 'ECDSA P-256';
+    const check = validateDomainOrWildcard(cleanDomain);
+    if (!check.valid) return { error: check.error };
+
+    const existingCert = getMap(
+      'SELECT id FROM ssl_certificates WHERE LOWER(domain) = LOWER(?) LIMIT 1',
+      [cleanDomain],
+    );
+    if (existingCert) {
+      return {
+        error: `SSL certificate for "${cleanDomain}" already exists. Use Renew Now to renew it.`,
+      };
+    }
+
+    const allowedKeyTypes = new Set(['ECDSA P-256', 'RSA 2048', 'RSA 4096']);
+    const cleanKeyType = allowedKeyTypes.has(keyType) ? keyType : 'ECDSA P-256';
 
     const siteRow = getMap('SELECT * FROM websites WHERE LOWER(domain) = LOWER(?) LIMIT 1', [cleanDomain]);
     const matchedSite = siteRow ? mapWebsiteRow(siteRow) : null;
@@ -207,6 +225,7 @@ export class SecurityService extends BaseService {
       cleanDomain,
       cleanKeyType,
       matchedSite?.aliases ?? [],
+      { webroot: matchedSite?.documentRoot },
     );
 
     const ins = execSql(
@@ -271,7 +290,12 @@ export class SecurityService extends BaseService {
       'info',
       ipAddress,
     );
-    return { certificate };
+    return {
+      certificate,
+      certPath: sslRes.certPath,
+      keyPath: sslRes.keyPath,
+      note: sslRes.note,
+    };
   }
 
   async renewSsl(actor: UserAccount, id: string, ipAddress: string): Promise<boolean> {
@@ -281,50 +305,106 @@ export class SecurityService extends BaseService {
     if (!row) return false;
     const cert = mapSslCertRow(row);
 
+    const certSlug = cert.domain
+      .trim()
+      .toLowerCase()
+      .replace(/^\*\./, '')
+      .replace(/[^a-zA-Z0-9._-]/g, '');
+
+    const siteRow = getMap('SELECT * FROM websites WHERE LOWER(domain) = LOWER(?) LIMIT 1', [cert.domain]);
+    const matchedSite = siteRow ? mapWebsiteRow(siteRow) : null;
+
     let osNote = 'panel state';
+    let issuer = cert.issuer;
+    let validFrom = new Date().toISOString().slice(0, 10);
+    let validUntil = new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+    let daysRemaining = 90;
+    let certPath = `/etc/nginx/ssl/${certSlug}/fullchain.pem`;
+    let keyPath = `/etc/nginx/ssl/${certSlug}/privkey.key`;
+
     const certbotBin = await findBinary('certbot');
     let renewedWithCertbot = false;
-    if (certbotBin && /^[a-zA-Z0-9._-]+$/.test(cert.domain)) {
+    if (certbotBin && certSlug && !cert.domain.startsWith('*.') && !certSlug.endsWith('.local')) {
       const res = await runSafeCommand(
         'certbot',
-        ['renew', '--cert-name', cert.domain, '--non-interactive'],
+        ['renew', '--cert-name', certSlug, '--non-interactive'],
         { timeout: 60_000 },
       );
       if (res.success) {
-        osNote = `certbot renewed ${cert.domain}`;
+        const synced = syncCertbotLiveFilesToNginxSsl(certSlug);
+        certPath = synced.certPath;
+        keyPath = synced.keyPath;
+        const meta = synced.synced ? await readCertificateMetadataOnOs(certPath) : null;
+        if (meta) {
+          if (meta.issuer) issuer = meta.issuer;
+          validFrom = meta.validFrom;
+          validUntil = meta.validUntil;
+          daysRemaining = meta.daysRemaining;
+        }
+        osNote = `certbot renewed ${certSlug} (${certPath})`;
         renewedWithCertbot = true;
       }
     }
 
-    let validFrom = new Date().toISOString().slice(0, 10);
-    let validUntil = new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString().slice(0, 10);
     if (!renewedWithCertbot) {
-      const sslRes = await provisionSslCertificateOnOs(cert.domain, cert.keyType);
+      const sslRes = await provisionSslCertificateOnOs(
+        cert.domain,
+        cert.keyType,
+        matchedSite?.aliases ?? [],
+        { webroot: matchedSite?.documentRoot },
+      );
+      issuer = sslRes.issuer;
       validFrom = sslRes.validFrom;
       validUntil = sslRes.validUntil;
+      daysRemaining = sslRes.daysRemaining;
+      certPath = sslRes.certPath;
+      keyPath = sslRes.keyPath;
       osNote = sslRes.note;
     }
 
-    if (isSystemdAvailable()) {
+    execSql(
+      "UPDATE ssl_certificates SET issuer = ?, valid_from = ?, valid_until = ?, days_remaining = ?, status = 'valid' WHERE id = ?",
+      [issuer, validFrom, validUntil, daysRemaining, numericId],
+    );
+
+    if (matchedSite) {
+      const lang: WebsiteLanguage = matchedSite.language || 'php';
+      const nextVhost = generateNginxVhostConfig({
+        domain: matchedSite.domain,
+        aliases: matchedSite.aliases,
+        ports: matchedSite.ports,
+        documentRoot: matchedSite.documentRoot,
+        language: lang,
+        phpVersion: matchedSite.phpVersion,
+        sslEnabled: true,
+        sslCertPath: certPath,
+        sslKeyPath: keyPath,
+        phpSocketPath:
+          lang === 'php' && !matchedSite.phpVersion.startsWith('Static')
+            ? resolvePhpFpmSocketPath(matchedSite.runtimeVersion || matchedSite.phpVersion)
+            : undefined,
+        forceHttps: true,
+        sitePreset: matchedSite.sitePreset,
+        proxyTarget: matchedSite.proxyTarget,
+      });
+      execSql(
+        'UPDATE websites SET ssl_enabled = 1, ssl_expiry_days = ?, vhost_config = ? WHERE id = ?',
+        [daysRemaining, nextVhost, Number(matchedSite.id)],
+      );
+      if (matchedSite.webServer === 'Nginx') {
+        await syncNginxVhostOnOs(matchedSite.domain, nextVhost, matchedSite.status === 'active');
+      }
+    } else if (isSystemdAvailable()) {
       await runSafeCommand('systemctl', ['reload', 'nginx']);
     } else {
       await runSafeCommand('nginx', ['-s', 'reload']);
     }
 
-    execSql(
-      "UPDATE ssl_certificates SET valid_from = ?, valid_until = ?, days_remaining = 90, status = 'valid' WHERE id = ?",
-      [validFrom, validUntil, numericId],
-    );
-    execSql(
-      'UPDATE websites SET ssl_enabled = 1, ssl_expiry_days = 90 WHERE LOWER(domain) = LOWER(?)',
-      [cert.domain],
-    );
-
     this.appendAudit(
       actor,
       'SSL_RENEW',
       cert.domain,
-      `Renewed TLS certificate (+90 days; ${osNote})`,
+      `Renewed TLS certificate (+${daysRemaining} days; ${osNote})`,
       'info',
       ipAddress,
     );
@@ -337,6 +417,36 @@ export class SecurityService extends BaseService {
     const row = getMap('SELECT * FROM ssl_certificates WHERE id = ?', [numericId]);
     if (!row) return false;
     const removed = mapSslCertRow(row);
+
+    const siteRow = getMap('SELECT * FROM websites WHERE LOWER(domain) = LOWER(?) LIMIT 1', [
+      removed.domain,
+    ]);
+    const matchedSite = siteRow ? mapWebsiteRow(siteRow) : null;
+    if (matchedSite && matchedSite.sslEnabled) {
+      const lang: WebsiteLanguage = matchedSite.language || 'php';
+      const nextVhost = generateNginxVhostConfig({
+        domain: matchedSite.domain,
+        aliases: matchedSite.aliases,
+        ports: matchedSite.ports,
+        documentRoot: matchedSite.documentRoot,
+        language: lang,
+        phpVersion: matchedSite.phpVersion,
+        sslEnabled: false,
+        phpSocketPath:
+          lang === 'php' && !matchedSite.phpVersion.startsWith('Static')
+            ? resolvePhpFpmSocketPath(matchedSite.runtimeVersion || matchedSite.phpVersion)
+            : undefined,
+        sitePreset: matchedSite.sitePreset,
+        proxyTarget: matchedSite.proxyTarget,
+      });
+      execSql(
+        'UPDATE websites SET ssl_enabled = 0, ssl_expiry_days = NULL, vhost_config = ? WHERE id = ?',
+        [nextVhost, Number(matchedSite.id)],
+      );
+      if (matchedSite.webServer === 'Nginx') {
+        await syncNginxVhostOnOs(matchedSite.domain, nextVhost, matchedSite.status === 'active');
+      }
+    }
 
     const removedFromOs = await removeSslCertificateOnOs(removed.domain);
     execSql('DELETE FROM ssl_certificates WHERE id = ?', [numericId]);

@@ -405,8 +405,19 @@ export function unbanIpApi(
 export function issueSslApi(
   domain: string,
   keyType: string,
-): Promise<{ certificate?: SslCertificate; error?: string }> {
-  return apiRequest<{ certificate?: SslCertificate }>('/api/ssl', {
+): Promise<{
+  certificate?: SslCertificate;
+  certPath?: string;
+  keyPath?: string;
+  note?: string;
+  error?: string;
+}> {
+  return apiRequest<{
+    certificate?: SslCertificate;
+    certPath?: string;
+    keyPath?: string;
+    note?: string;
+  }>('/api/ssl', {
     method: 'POST',
     body: JSON.stringify({ domain, keyType }),
   });

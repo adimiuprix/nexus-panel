@@ -764,7 +764,7 @@ export function mutateLinuxFiles(payload: FileMutationRequest): {
 
 export function scaffoldWebsiteRootOnLinux(
   rootDir: string,
-  starterFiles: { name: string; content: string }[],
+  starterFiles: { name: string; content: string; mode?: number }[],
 ): void {
   const check = validateLinuxPath(rootDir);
   if (!check.valid || isProtectedPath(check.normalizedPath)) return;
@@ -773,7 +773,7 @@ export function scaffoldWebsiteRootOnLinux(
     for (const file of starterFiles) {
       const filePath = joinPosixPath(check.normalizedPath, file.name);
       if (!fs.existsSync(filePath)) {
-        fs.writeFileSync(filePath, file.content, { mode: 0o644 });
+        fs.writeFileSync(filePath, file.content, { mode: file.mode ?? 0o644 });
       }
     }
   } catch {
