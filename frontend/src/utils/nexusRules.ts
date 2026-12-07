@@ -400,11 +400,11 @@ export function generateNginxVhostConfig(options: {
   const securityHeadersBlock = options.sslEnabled
     ? `    add_header X-Frame-Options "SAMEORIGIN";
     add_header X-Content-Type-Options "nosniff";
-    add_header X-XSS-Protection "1; mode=block";
+    add_header Referrer-Policy "strict-origin-when-cross-origin";
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;`
     : `    add_header X-Frame-Options "SAMEORIGIN";
     add_header X-Content-Type-Options "nosniff";
-    add_header X-XSS-Protection "1; mode=block";`;
+    add_header Referrer-Policy "strict-origin-when-cross-origin";`;
 
   const tryFilesLine =
     options.sitePreset === 'SPA (React / Vue)' || isStatic
@@ -412,7 +412,7 @@ export function generateNginxVhostConfig(options: {
       : 'try_files $uri $uri/ /index.php?$query_string;';
 
   const locationBlock = isProxy
-    ? `    client_max_body_size 50m;
+    ? `    client_max_body_size 100m;
 
     location / {
         proxy_pass ${proxyTarget};
@@ -429,8 +429,9 @@ export function generateNginxVhostConfig(options: {
         proxy_set_header Connection "upgrade";
 
         proxy_connect_timeout 60s;
-        proxy_send_timeout 60s;
-        proxy_read_timeout 60s;
+        proxy_send_timeout 300s;
+        proxy_read_timeout 300s;
+        proxy_buffering off;
     }`
     : isStatic
       ? `    location / {
@@ -464,8 +465,9 @@ ${httpListens}
     const extraHttpListen = options.forceHttps === false ? `${httpListens}\n` : '';
 
     return `${redirectServer}server {
-${extraHttpListen}    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
+${extraHttpListen}    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
     server_name ${serverNames};
 
     root ${cleanRoot};
@@ -474,7 +476,10 @@ ${indexLine}
     ssl_certificate ${sslCertPath};
     ssl_certificate_key ${sslKeyPath};
     ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_prefer_server_ciphers on;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+    ssl_prefer_server_ciphers off;
 
 ${securityHeadersBlock}
 

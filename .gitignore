@@ -1,0 +1,49 @@
+# Dependencies
+node_modules/
+
+# Environment / secrets
+.env
+.env.local
+.env.*.local
+
+# Build output
+dist/
+build/
+frontend/dist/
+frontend/node_modules/
+*.tsbuildinfo
+
+# Database (runtime data)
+db/*.sqlite
+db/*.sqlite-journal
+db/*.sqlite-wal
+db/*.sqlite-shm
+db/*.db
+db/*.db-wal
+db/*.db-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Agent / workflow artifacts
+.agents/
+
+# Worktrees
+.worktrees/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# TLS certificates & keys
+*.pem
+*.key
+!**/certs/**/*.crt.example

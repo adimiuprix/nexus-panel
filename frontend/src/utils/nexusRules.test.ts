@@ -133,7 +133,8 @@ test('generateNginxVhostConfig produces valid Nginx configuration accepted by sy
   const check = validateNginxConfigSyntax(vhost);
   assert.equal(check.valid, true);
   assert.match(vhost, /php8\.3-fpm\.sock/);
-  assert.match(vhost, /listen 443 ssl http2;/);
+  assert.match(vhost, /listen 443 ssl;/);
+  assert.match(vhost, /http2 on;/);
 
   const customPortWildcard = generateNginxVhostConfig({
     domain: 'app.example.com',
@@ -173,11 +174,11 @@ test('generateNginxVhostConfig produces valid Nginx configuration accepted by sy
   assert.equal(validateNginxConfigSyntax(phpCustomPaths).valid, true);
   assert.match(phpCustomPaths, /root \/www\/wwwroot\/php-custom\.example\.com;/);
   assert.match(phpCustomPaths, /index index\.php index\.html index\.htm;/);
-  assert.match(phpCustomPaths, /listen \[::\]:443 ssl http2;/);
+  assert.match(phpCustomPaths, /listen \[::\]:443 ssl;/);
   assert.match(phpCustomPaths, /fastcgi_pass unix:\/var\/run\/php\/php8\.4-fpm\.sock;/);
   assert.match(phpCustomPaths, /ssl_certificate \/etc\/nginx\/ssl\/php-custom\.example\.com\/fullchain\.pem;/);
   assert.match(phpCustomPaths, /ssl_certificate_key \/etc\/nginx\/ssl\/php-custom\.example\.com\/privkey\.key;/);
-  assert.match(phpCustomPaths, /ssl_prefer_server_ciphers on;/);
+  assert.match(phpCustomPaths, /ssl_prefer_server_ciphers off;/);
   assert.match(phpCustomPaths, /access_log \/var\/log\/nginx\/php-custom\.example\.com-access\.log;/);
 
   const nodeVhost = generateNginxVhostConfig({
