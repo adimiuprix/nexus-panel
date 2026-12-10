@@ -2,13 +2,15 @@ import { GoogleGenAI } from '@google/genai';
 import {
   getMap,
   mapAlertRow,
-  mapFail2banRow,
   mapPhpVersionRow,
-  mapServiceRow,
   mapSslCertRow,
   queryMaps,
-  rowBool,
 } from '../db';
+import {
+  readLiveFail2banStateOnOs,
+  readLiveFirewallStateOnOs,
+  readLiveServicesOnOs,
+} from '../linuxShell';
 import { buildLiveVpsHost } from '../metrics';
 import type {
   AlertEvent,
@@ -31,7 +33,12 @@ export class DiagnosticsService extends BaseService {
     const ramPct = Math.round((host.ramUsedGb / Math.max(1, host.ramTotalGb)) * 100);
     const diskPct = Math.round((host.diskUsedGb / Math.max(1, host.diskTotalGb)) * 100);
 
-    const serverServices = queryMaps('SELECT * FROM services').map(mapServiceRow);
+    const [liveFirewall, liveFail2ban, liveServices] = await Promise.all([
+      readLiveFirewallStateOnOs(),
+      readLiveFail2banStateOnOs(),
+      readLiveServicesOnOs(),
+    ]);
+    const serverServices = liveServices.services;
     const inactiveServices = serverServices
       .filter((svc) => svc.status !== 'active')
       .map((svc) => svc.name);
@@ -39,13 +46,10 @@ export class DiagnosticsService extends BaseService {
     const serverAlerts = queryMaps(
       'SELECT * FROM alerts WHERE acknowledged = 0',
     ).map(mapAlertRow);
-
-    const serverRules = queryMaps('SELECT * FROM firewall_rules');
-    const fwRow = getMap('SELECT enabled FROM firewall_states WHERE id = 1');
-    const fwEnabled = fwRow ? rowBool(fwRow, 'enabled') : false;
-
-    const bannedCount = queryMaps('SELECT * FROM fail2ban_jails').reduce(
-      (acc, row) => acc + mapFail2banRow(row).bannedIps.length,
+    const ruleCount = liveFirewall.rules.length;
+    const fwEnabled = liveFirewall.enabled;
+    const bannedCount = liveFail2ban.jails.reduce(
+      (acc, jail) => acc + jail.bannedIps.length,
       0,
     );
 
@@ -82,8 +86,11 @@ export class DiagnosticsService extends BaseService {
         diskPct,
         serverServices,
         serverAlerts,
-        serverRules.length,
+        ruleCount,
         fwEnabled,
+        liveFirewall.installed,
+        liveFail2ban.installed,
+        liveFail2ban.running,
         bannedCount,
         expiringSsl,
         defaultPhp,
@@ -92,13 +99,37 @@ export class DiagnosticsService extends BaseService {
     }
 
     if (payload.focus === 'security_hardening') {
+      const fwSummary = !liveFirewall.installed
+        ? 'Not installed on host'
+        : fwEnabled
+          ? `Active (${ruleCount} live rule(s))`
+          : `Inactive (${ruleCount} rule(s))`;
+      const f2bSummary = !liveFail2ban.installed
+        ? 'Not installed on host'
+        : !liveFail2ban.running
+          ? 'Installed (daemon stopped)'
+          : `${liveFail2ban.jails.length} active jail(s), ${bannedCount} banned IP(s)`;
+
       const lines: string[] = [
         `Summary (${host.hostname} · Security Posture)`,
         `Query: "${payload.question.trim()}"`,
-        `UFW Firewall: ${fwEnabled} (${serverRules.length} active rules) · Fail2ban active bans: ${bannedCount}`,
+        `UFW Firewall: ${fwSummary} · Fail2ban: ${f2bSummary}`,
         '',
         'Root Cause Signals',
-        `- ${fwEnabled ? 'Host firewall policy is enforced on public interfaces.' : 'WARNING: Host UFW firewall is currently disabled on this VPS.'}`,
+        `- ${
+          !liveFirewall.installed
+            ? 'WARNING: UFW firewall binary is not installed on this Linux host.'
+            : fwEnabled
+              ? 'Host UFW firewall policy is enforced on public interfaces.'
+              : 'WARNING: Host UFW firewall is installed but currently disabled.'
+        }`,
+        `- ${
+          !liveFail2ban.installed
+            ? 'WARNING: Fail2ban is not installed on this Linux host.'
+            : !liveFail2ban.running
+              ? 'WARNING: Fail2ban service is currently stopped.'
+              : `Fail2ban is monitoring ${liveFail2ban.jails.length} jail(s) with ${bannedCount} currently banned IP(s).`
+        }`,
         `- Expiring or critical SSL certificates within 30 days: ${expiringSsl.length}.${
           expiringSsl.length > 0
             ? ` (${expiringSsl.map((c) => `${c.domain}: ${c.daysRemaining}d`).join(', ')}).`
@@ -107,13 +138,19 @@ export class DiagnosticsService extends BaseService {
         `- Active unacknowledged alerts on ${host.hostname}: ${serverAlerts.length}.`,
         '',
         'Recommended Actions',
-        fwEnabled
-          ? '- ufw status numbered   # Verify SSH (22/tcp) is restricted to your trusted admin IP or key-only login'
-          : '- ufw --force enable && ufw allow 80,443/tcp && ufw allow 22/tcp',
+        !liveFirewall.installed
+          ? '- apt-get update && apt-get install -y ufw && ufw allow 22/tcp && ufw allow 80,443/tcp && ufw --force enable'
+          : fwEnabled
+            ? '- ufw status numbered   # Verify SSH (22/tcp) is restricted to your trusted admin IP or key-only login'
+            : '- ufw --force enable && ufw allow 80,443/tcp && ufw allow 22/tcp',
+        !liveFail2ban.installed
+          ? '- apt-get install -y fail2ban && systemctl enable --now fail2ban'
+          : !liveFail2ban.running
+            ? '- systemctl enable --now fail2ban && fail2ban-client status'
+            : '- fail2ban-client status sshd && systemctl reload fail2ban',
         expiringSsl.length > 0
           ? `- certbot renew --cert-name ${expiringSsl[0].domain} --nginx`
           : '- certbot renew --dry-run   # Confirm ACME auto-renewal timer health',
-        '- fail2ban-client status sshd && systemctl reload fail2ban',
       ];
       return { analysis: lines.join('\n') };
     }
@@ -148,6 +185,9 @@ export class DiagnosticsService extends BaseService {
     serverAlerts: AlertEvent[],
     ruleCount: number,
     fwEnabled: boolean,
+    fwInstalled: boolean,
+    f2bInstalled: boolean,
+    f2bRunning: boolean,
     bannedCount: number,
     expiringSsl: SslCertificate[],
     defaultPhp: PhpVersionEntry,
@@ -158,7 +198,8 @@ export class DiagnosticsService extends BaseService {
         `Self-Hosted VPS: ${host.hostname} (${host.os}, ${host.cpuCores} vCPU, IP ${host.ipAddress})`,
         `Focus: ${payload.focus}`,
         `Metrics: CPU ${host.cpuUsage}%, Load ${host.loadAverage.join(', ')}, RAM ${host.ramUsedGb}/${host.ramTotalGb} GB (${ramPct}%), Disk ${diskPct}%`,
-        `Firewall: ${fwEnabled} (${ruleCount} rules), Fail2ban banned IPs: ${bannedCount}`,
+        `Firewall (UFW): ${fwInstalled ? `${fwEnabled ? 'active' : 'inactive'} (${ruleCount} rules)` : 'not installed'}`,
+        `Fail2ban: ${f2bInstalled ? `${f2bRunning ? 'running' : 'stopped'} (${bannedCount} banned IPs)` : 'not installed'}`,
         `Services: ${serverServices.map((s) => `${s.name}:${s.status}`).join(', ') || 'none'}`,
         `Unacknowledged Alerts: ${serverAlerts.map((a) => `[${a.severity}] ${a.title}`).join('; ') || 'none'}`,
         `Expiring SSL (<=30d): ${expiringSsl.map((c) => `${c.domain} (${c.daysRemaining}d)`).join(', ') || 'none'}`,

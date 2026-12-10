@@ -10,6 +10,8 @@ export default function SystemPage({ mode }: SystemPageProps) {
     state,
     host,
     handleServiceAction,
+    handleCreateService,
+    handleDeleteService,
     handleCreateCron,
     handleToggleCron,
     handleDeleteCron,
@@ -20,9 +22,15 @@ export default function SystemPage({ mode }: SystemPageProps) {
     <SystemView
       mode={mode}
       hostname={host.hostname}
+      initSystem={state.initSystem}
       services={state.services}
       cronJobs={state.cronJobs}
+      cronDaemonInstalled={state.cronDaemonInstalled}
+      cronDaemonRunning={state.cronDaemonRunning}
       onServiceAction={handleServiceAction}
+      onCreateService={handleCreateService}
+      onDeleteService={handleDeleteService}
+      onRefreshServices={fetchState}
       onCreateCron={handleCreateCron}
       onToggleCron={handleToggleCron}
       onDeleteCron={handleDeleteCron}

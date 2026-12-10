@@ -15,11 +15,13 @@ import {
   createCronApi,
   createDatabaseApi,
   createDeploymentApi,
+  createServiceApi,
   createTokenApi,
   createWebsiteApi,
   deleteBackupApi,
   deleteCronApi,
   deleteDatabaseApi,
+  deleteServiceApi,
   deleteSslApi,
   deleteWebsiteApi,
   fetchAppStateApi,
@@ -53,6 +55,7 @@ import { clearSavedPanelRoute } from '../routes/navConfig';
 import type {
   AlertRuleThresholds,
   AppStatePayload,
+  CreateServicePayload,
   MetricSample,
   SitePreset,
   TimeRange,
@@ -105,11 +108,18 @@ const EMPTY_STATE: AppStatePayload = {
   databaseUsers: [],
   firewallRules: [],
   firewallEnabled: false,
+  firewallInstalled: false,
+  firewallDefaultPolicy: '',
   fail2banJails: [],
+  fail2banInstalled: false,
+  fail2banRunning: false,
   sslCertificates: [],
   deployments: [],
   services: [],
+  initSystem: 'systemd',
   cronJobs: [],
+  cronDaemonInstalled: false,
+  cronDaemonRunning: false,
   backups: [],
   alerts: [],
   alertThresholds: {
@@ -149,6 +159,8 @@ interface NexusContextValue {
     name: string,
     action: 'start' | 'stop' | 'restart' | 'reload' | 'toggle-boot',
   ) => Promise<void>;
+  handleCreateService: (payload: CreateServicePayload) => Promise<{ error?: string }>;
+  handleDeleteService: (name: string) => Promise<{ error?: string }>;
   handleCreateWebsite: (payload: {
     domainInput: string;
     documentRoot: string;
@@ -448,6 +460,35 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     [fetchState, pushToast],
   );
 
+  const handleCreateService = useCallback(
+    async (payload: CreateServicePayload) => {
+      const res = await createServiceApi(payload);
+      if (res.error || !res.service) {
+        const msg = res.error || 'Failed to create service.';
+        pushToast(msg, 'err');
+        return { error: msg };
+      }
+      await fetchState();
+      pushToast(`Service "${res.service.name}" created on Linux host.`);
+      return {};
+    },
+    [fetchState, pushToast],
+  );
+
+  const handleDeleteService = useCallback(
+    async (name: string) => {
+      const res = await deleteServiceApi(name);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return { error: res.error };
+      }
+      await fetchState();
+      pushToast(`Custom service "${name}" removed.`);
+      return {};
+    },
+    [fetchState, pushToast],
+  );
+
   const handleCreateWebsite = useCallback(
     async (payload: {
       domainInput: string;
@@ -612,7 +653,7 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       return;
     }
     await fetchState();
-    pushToast('Updated UFW firewall status.');
+    pushToast(res.enabled ? 'Enabled UFW firewall on Linux host.' : 'Disabled UFW firewall on Linux host.');
   }, [fetchState, pushToast]);
 
   const handleAddFirewallRule = useCallback(
@@ -904,6 +945,8 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     handleLogout,
     handleAckAlert,
     handleServiceAction,
+    handleCreateService,
+    handleDeleteService,
     handleCreateWebsite,
     handleUpdateWebsite,
     handleDeleteWebsite,

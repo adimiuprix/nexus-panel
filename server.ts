@@ -215,8 +215,8 @@ async function startServer() {
   });
 
   /* --- Control Plane State & Telemetry --- */
-  app.get('/api/state', requireAuth, (req: AuthedRequest, res) => {
-    res.json(controlPlane.telemetry.getAppState(req.user!));
+  app.get('/api/state', requireAuth, async (req: AuthedRequest, res) => {
+    res.json(await controlPlane.telemetry.getAppState(req.user!));
   });
 
   app.get('/api/telemetry', requireAuth, (req, res) => {
@@ -240,7 +240,20 @@ async function startServer() {
     res.json({ alertThresholds: thresholds });
   });
 
-  /* --- Systemd Services --- */
+  /* --- Linux System Services --- */
+  app.post('/api/services', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
+    const result = await controlPlane.serviceCtl.createService(
+      req.user!,
+      req.body ?? {},
+      getClientIp(req),
+    );
+    if (result.error || !result.service) {
+      res.status(400).json({ error: result.error || 'Failed to create service.' });
+      return;
+    }
+    res.status(201).json({ service: result.service });
+  });
+
   app.post('/api/services/:name/:action', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
     const action = String(req.params.action ?? '');
     const validActions = new Set(['start', 'stop', 'restart', 'reload', 'toggle-boot']);
@@ -248,17 +261,30 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid service action.' });
       return;
     }
-    const svc = await controlPlane.serviceCtl.serviceAction(
+    const result = await controlPlane.serviceCtl.serviceAction(
       req.user!,
       String(req.params.name ?? ''),
-      action,
+      action as 'start' | 'stop' | 'restart' | 'reload' | 'toggle-boot',
       getClientIp(req),
     );
-    if (!svc) {
-      res.status(404).json({ error: 'Service not found.' });
+    if (result.error || !result.service) {
+      res.status(result.status ?? 400).json({ error: result.error || 'Service operation failed.' });
       return;
     }
-    res.json({ service: svc });
+    res.json({ service: result.service });
+  });
+
+  app.delete('/api/services/:name', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
+    const result = await controlPlane.serviceCtl.deleteService(
+      req.user!,
+      String(req.params.name ?? ''),
+      getClientIp(req),
+    );
+    if (!result.ok) {
+      res.status(result.status ?? 400).json({ error: result.error || 'Failed to delete service.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   /* --- Websites --- */
@@ -354,17 +380,21 @@ async function startServer() {
 
   /* --- Firewall, Fail2ban & SSL --- */
   app.post('/api/firewall/toggle', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
-    const enabled = await controlPlane.security.toggleFirewall(
+    const result = await controlPlane.security.toggleFirewall(
       req.user!,
       getClientIp(req),
     );
-    res.json({ enabled });
+    if (result.error) {
+      res.status(result.status ?? 400).json({ error: result.error, enabled: result.enabled });
+      return;
+    }
+    res.json({ enabled: result.enabled });
   });
 
   app.post('/api/firewall/rules', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
     const result = await controlPlane.security.addFirewallRule(req.user!, req.body ?? {}, getClientIp(req));
     if (result.error) {
-      res.status(400).json({
+      res.status(result.status ?? 400).json({
         error: result.error,
         requiresConfirmation: result.requiresConfirmation,
         warning: result.warning,
@@ -375,8 +405,13 @@ async function startServer() {
   });
 
   app.delete('/api/firewall/rules/:id', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
-    if (!(await controlPlane.security.removeFirewallRule(req.user!, String(req.params.id ?? ''), getClientIp(req)))) {
-      res.status(404).json({ error: 'Firewall rule not found.' });
+    const result = await controlPlane.security.removeFirewallRule(
+      req.user!,
+      String(req.params.id ?? ''),
+      getClientIp(req),
+    );
+    if (!result.ok) {
+      res.status(result.status ?? 404).json({ error: result.error || 'Firewall rule not found.' });
       return;
     }
     res.json({ ok: true });
@@ -388,17 +423,19 @@ async function startServer() {
       res.status(400).json({ error: 'IP address is required.' });
       return;
     }
-    const jail = await controlPlane.security.unbanIp(
+    const result = await controlPlane.security.unbanIp(
       req.user!,
       String(req.params.jailId ?? ''),
       body.ip,
       getClientIp(req),
     );
-    if (!jail) {
-      res.status(404).json({ error: 'Fail2ban jail not found or invalid IP address.' });
+    if (result.error || !result.jail) {
+      res.status(result.status ?? 404).json({
+        error: result.error || 'Fail2ban jail not found or invalid IP address.',
+      });
       return;
     }
-    res.json({ jail });
+    res.json({ jail: result.jail });
   });
 
   app.post('/api/ssl', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
@@ -469,16 +506,26 @@ async function startServer() {
   });
 
   app.post('/api/cron/:id/toggle', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
-    if (!(await controlPlane.automation.toggleCron(req.user!, String(req.params.id ?? ''), getClientIp(req)))) {
-      res.status(404).json({ error: 'Cron job not found.' });
+    const result = await controlPlane.automation.toggleCron(
+      req.user!,
+      String(req.params.id ?? ''),
+      getClientIp(req),
+    );
+    if (!result.ok) {
+      res.status(result.notFound ? 404 : 400).json({ error: result.error || 'Cron job not found.' });
       return;
     }
     res.json({ ok: true });
   });
 
   app.delete('/api/cron/:id', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
-    if (!(await controlPlane.automation.deleteCron(req.user!, String(req.params.id ?? ''), getClientIp(req)))) {
-      res.status(404).json({ error: 'Cron job not found.' });
+    const result = await controlPlane.automation.deleteCron(
+      req.user!,
+      String(req.params.id ?? ''),
+      getClientIp(req),
+    );
+    if (!result.ok) {
+      res.status(result.notFound ? 404 : 400).json({ error: result.error || 'Cron job not found.' });
       return;
     }
     res.json({ ok: true });

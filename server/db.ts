@@ -9,18 +9,14 @@ import {
   type ApiToken,
   type AuditLogEntry,
   type BackupArchive,
-  type CronJob,
   type DatabaseInstance,
   type DatabaseUser,
   type DeploymentRecord,
-  type Fail2banJail,
   type FileEntry,
-  type FirewallRule,
   type PhpExtension,
   type PhpVersionEntry,
   type RuntimeProcess,
   type SslCertificate,
-  type SystemService,
   type UserAccount,
   type Website,
   type WebsiteLanguage,
@@ -56,6 +52,9 @@ export function openDatabase(): void {
 
   const schemaSql = fs.readFileSync(schemaPath(), 'utf-8');
   migrateRemoveServerIdColumns(instance, schemaSql);
+  instance.exec(
+    'DROP TABLE IF EXISTS firewall_states; DROP TABLE IF EXISTS firewall_rules; DROP TABLE IF EXISTS fail2ban_jails; DROP TABLE IF EXISTS services; DROP TABLE IF EXISTS cron_jobs;',
+  );
   instance.exec(schemaSql);
 
   db = instance;
@@ -73,13 +72,8 @@ function migrateRemoveServerIdColumns(instance: DatabaseSync, schemaSql: string)
     'runtime_processes',
     'databases',
     'database_users',
-    'firewall_states',
-    'firewall_rules',
-    'fail2ban_jails',
     'ssl_certificates',
     'deployments',
-    'services',
-    'cron_jobs',
     'backups',
     'alerts',
     'audit_logs',
@@ -107,19 +101,11 @@ function migrateRemoveServerIdColumns(instance: DatabaseSync, schemaSql: string)
 
     for (const table of tablesToMigrate) {
       const legacyName = `${table}__legacy_server_id`;
-      if (table === 'firewall_states') {
-        instance.exec(`
-          INSERT OR IGNORE INTO firewall_states (id, enabled)
-          SELECT 1, enabled FROM ${legacyName} ORDER BY id ASC LIMIT 1;
-        `);
-      } else {
-        const newCols = new Set(getColumnNames(instance, table));
-        const sharedCols = (legacyColsMap.get(table) ?? []).filter((c) => newCols.has(c));
-        if (sharedCols.length > 0) {
-          const colList = sharedCols.join(', ');
-          const insertVerb = table === 'services' ? 'INSERT OR IGNORE' : 'INSERT';
-          instance.exec(`${insertVerb} INTO ${table} (${colList}) SELECT ${colList} FROM ${legacyName};`);
-        }
+      const newCols = new Set(getColumnNames(instance, table));
+      const sharedCols = (legacyColsMap.get(table) ?? []).filter((c) => newCols.has(c));
+      if (sharedCols.length > 0) {
+        const colList = sharedCols.join(', ');
+        instance.exec(`INSERT INTO ${table} (${colList}) SELECT ${colList} FROM ${legacyName};`);
       }
       instance.exec(`DROP TABLE ${legacyName};`);
     }
@@ -485,31 +471,6 @@ export function mapFileRow(row: DbRow): FileEntry {
   };
 }
 
-export function mapFirewallRuleRow(row: DbRow): FirewallRule {
-  return {
-    id: rowStr(row, 'id'),
-    port: rowStr(row, 'port'),
-    protocol: rowStr(row, 'protocol') as FirewallRule['protocol'],
-    action: rowStr(row, 'action') as FirewallRule['action'],
-    sourceIp: rowStr(row, 'source_ip'),
-    comment: rowStr(row, 'comment'),
-    protected: rowBool(row, 'protected'),
-  };
-}
-
-export function mapFail2banRow(row: DbRow): Fail2banJail {
-  const banned = safeJson<string[]>(row['banned_ips_json'], []);
-  return {
-    id: rowStr(row, 'id'),
-    jail: rowStr(row, 'jail'),
-    status: rowStr(row, 'status') as Fail2banJail['status'],
-    failedAttempts24h: rowInt(row, 'failed_attempts_24h'),
-    bannedIps: Array.isArray(banned) ? banned : [],
-    maxRetry: rowInt(row, 'max_retry'),
-    banTimeMinutes: rowInt(row, 'ban_time_minutes'),
-  };
-}
-
 export function mapSslCertRow(row: DbRow): SslCertificate {
   return {
     id: rowStr(row, 'id'),
@@ -542,36 +503,6 @@ export function mapDeploymentRow(row: DbRow): DeploymentRecord {
     durationSec: rowInt(row, 'duration_sec'),
     deployedAt: rowStr(row, 'deployed_at'),
     logLines: Array.isArray(logLines) ? logLines : [],
-  };
-}
-
-export function mapServiceRow(row: DbRow): SystemService {
-  const logs = safeJson<string[]>(row['recent_logs_json'], []);
-  return {
-    name: rowStr(row, 'name'),
-    displayName: rowStr(row, 'display_name'),
-    category: rowStr(row, 'category') as SystemService['category'],
-    status: rowStr(row, 'status') as SystemService['status'],
-    enabledOnBoot: rowBool(row, 'enabled_on_boot'),
-    memoryMb: rowNum(row, 'memory_mb'),
-    cpuPercent: rowNum(row, 'cpu_percent'),
-    uptime: rowStr(row, 'uptime'),
-    recentLogs: Array.isArray(logs) ? logs : [],
-  };
-}
-
-export function mapCronJobRow(row: DbRow): CronJob {
-  return {
-    id: rowStr(row, 'id'),
-    name: rowStr(row, 'name'),
-    expression: rowStr(row, 'expression'),
-    humanSchedule: rowStr(row, 'human_schedule'),
-    command: rowStr(row, 'command'),
-    user: rowStr(row, 'sys_user'),
-    enabled: rowBool(row, 'enabled'),
-    lastRunAt: rowStr(row, 'last_run_at'),
-    lastExitCode: rowInt(row, 'last_exit_code'),
-    nextRunAt: rowStr(row, 'next_run_at'),
   };
 }
 

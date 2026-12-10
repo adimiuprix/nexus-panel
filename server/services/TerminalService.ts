@@ -2,15 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import {
   getMap,
-  mapFirewallRuleRow,
   mapPhpVersionRow,
   mapRuntimeProcessRow,
-  mapServiceRow,
   queryMaps,
-  rowBool,
 } from '../db';
 import { listLinuxFiles } from '../linuxFileManager';
-import { isSystemdAvailable, runSafeCommand } from '../linuxShell';
+import { isSystemdAvailable, readLiveServicesOnOs, runSafeCommand } from '../linuxShell';
 import { buildLiveVpsHost } from '../metrics';
 import type { UserAccount } from '../types';
 import { BaseService } from './BaseService';
@@ -124,26 +121,23 @@ export class TerminalService extends BaseService {
         }
       }
       if (!output) {
-        output = queryMaps('SELECT * FROM services LIMIT 20')
-          .map((r) => {
-            const svc = mapServiceRow(r);
-            return `${svc.name.padEnd(18)} loaded ${svc.status.padEnd(10)} ${svc.displayName}`;
-          })
+        const live = await readLiveServicesOnOs();
+        output = live.services
+          .slice(0, 30)
+          .map(
+            (svc) =>
+              `${svc.name.padEnd(22)} ${svc.initSystem?.padEnd(8) || 'linux   '} ${svc.status.padEnd(10)} ${svc.displayName}`,
+          )
           .join('\n');
       }
     } else if (base === 'ufw') {
       const res = await runSafeCommand('ufw', ['status', 'verbose']);
-      if (res.available && res.success && res.stdout) {
+      if (!res.available) {
+        output = 'ufw binary is not installed on this VPS.';
+      } else if (res.success && res.stdout) {
         output = res.stdout;
       } else {
-        const fwRow = getMap('SELECT enabled FROM firewall_states WHERE id = 1');
-        const enabled = fwRow ? rowBool(fwRow, 'enabled') : false;
-        const rules = queryMaps('SELECT * FROM firewall_rules ORDER BY id ASC').map(mapFirewallRuleRow);
-        output = [
-          `Status: ${enabled ? 'active' : 'inactive'}`,
-          '',
-          ...rules.map((r) => `${r.port}/${r.protocol}`.padEnd(16) + `${r.action} IN`.padEnd(12) + r.sourceIp),
-        ].join('\n');
+        output = res.stderr || res.stdout || 'Unable to query UFW status on this VPS.';
       }
     } else if (base === 'ss') {
       const res = await runSafeCommand('ss', ['-tulpn']);

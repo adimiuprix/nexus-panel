@@ -2,6 +2,7 @@ import type {
   AlertRuleThresholds,
   AppStatePayload,
   BackupArchive,
+  CreateServicePayload,
   CronJob,
   DeploymentRecord,
   Fail2banJail,
@@ -238,6 +239,21 @@ export function serviceActionApi(
       method: 'POST',
     },
   );
+}
+
+export function createServiceApi(
+  payload: CreateServicePayload,
+): Promise<{ service?: SystemService; error?: string }> {
+  return apiRequest<{ service?: SystemService }>('/api/services', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteServiceApi(name: string): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/services/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  });
 }
 
 /* --- Websites --- */

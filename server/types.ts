@@ -5,6 +5,7 @@ export type {
   AppStatePayload,
   AuditLogEntry,
   BackupArchive,
+  CreateServicePayload,
   CronJob,
   DatabaseInstance,
   DatabaseUser,

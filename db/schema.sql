@@ -145,35 +145,7 @@ CREATE TABLE IF NOT EXISTS files (
 CREATE INDEX IF NOT EXISTS idx_files_parent_dir ON files(parent_dir);
 CREATE INDEX IF NOT EXISTS idx_files_type ON files(type);
 
--- 9. UFW Firewall Toggle State
-CREATE TABLE IF NOT EXISTS firewall_states (
-  id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id = 1),
-  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
-);
-
--- 10. UFW Firewall Rules
-CREATE TABLE IF NOT EXISTS firewall_rules (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  port TEXT NOT NULL,
-  protocol TEXT NOT NULL CHECK (protocol IN ('TCP', 'UDP', 'ANY')),
-  action TEXT NOT NULL CHECK (action IN ('ALLOW', 'DENY')),
-  source_ip TEXT NOT NULL,
-  comment TEXT NOT NULL,
-  protected INTEGER NOT NULL DEFAULT 0 CHECK (protected IN (0, 1))
-);
-
--- 11. Fail2ban Jails & Banned IPs
-CREATE TABLE IF NOT EXISTS fail2ban_jails (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  jail TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('active', 'inactive')),
-  failed_attempts_24h INTEGER NOT NULL DEFAULT 0,
-  banned_ips_json TEXT NOT NULL DEFAULT '[]',
-  max_retry INTEGER NOT NULL DEFAULT 5,
-  ban_time_minutes INTEGER NOT NULL DEFAULT 60
-);
-
--- 12. SSL / TLS Certificates
+-- 9. SSL / TLS Certificates
 CREATE TABLE IF NOT EXISTS ssl_certificates (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   domain TEXT NOT NULL,
@@ -186,7 +158,7 @@ CREATE TABLE IF NOT EXISTS ssl_certificates (
   key_type TEXT NOT NULL
 );
 
--- 13. Git Application Deployments
+-- 10. Git Application Deployments
 CREATE TABLE IF NOT EXISTS deployments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   website_id INTEGER NOT NULL DEFAULT 0,
@@ -204,35 +176,7 @@ CREATE TABLE IF NOT EXISTS deployments (
   log_lines_json TEXT NOT NULL DEFAULT '[]'
 );
 
--- 14. Systemd Services
-CREATE TABLE IF NOT EXISTS services (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL UNIQUE,
-  display_name TEXT NOT NULL,
-  category TEXT NOT NULL CHECK (category IN ('Web', 'Database', 'Cache', 'Container', 'Security', 'System')),
-  status TEXT NOT NULL CHECK (status IN ('active', 'inactive', 'failed')),
-  enabled_on_boot INTEGER NOT NULL DEFAULT 1 CHECK (enabled_on_boot IN (0, 1)),
-  memory_mb REAL NOT NULL DEFAULT 0,
-  cpu_percent REAL NOT NULL DEFAULT 0,
-  uptime TEXT NOT NULL,
-  recent_logs_json TEXT NOT NULL DEFAULT '[]'
-);
-
--- 15. Scheduled Cron Jobs
-CREATE TABLE IF NOT EXISTS cron_jobs (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL,
-  expression TEXT NOT NULL,
-  human_schedule TEXT NOT NULL,
-  command TEXT NOT NULL,
-  sys_user TEXT NOT NULL,
-  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-  last_run_at TEXT NOT NULL,
-  last_exit_code INTEGER NOT NULL DEFAULT 0,
-  next_run_at TEXT NOT NULL
-);
-
--- 16. Backup Archives
+-- 11. Backup Archives
 CREATE TABLE IF NOT EXISTS backups (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -245,7 +189,7 @@ CREATE TABLE IF NOT EXISTS backups (
   created_at TEXT NOT NULL
 );
 
--- 17. Infrastructure & Security Alerts
+-- 12. Infrastructure & Security Alerts
 CREATE TABLE IF NOT EXISTS alerts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   server_name TEXT NOT NULL,
@@ -258,7 +202,7 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_acknowledged ON alerts(acknowledged);
 
--- 18. Global Alert Thresholds (singleton row id = 1)
+-- 13. Global Alert Thresholds (singleton row id = 1)
 CREATE TABLE IF NOT EXISTS alert_thresholds (
   id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id = 1),
   cpu_percent INTEGER NOT NULL,
@@ -270,7 +214,7 @@ CREATE TABLE IF NOT EXISTS alert_thresholds (
   in_app_enabled INTEGER NOT NULL DEFAULT 1 CHECK (in_app_enabled IN (0, 1))
 );
 
--- 19. API Tokens (stores SHA-256 digest of raw token; prefix only shown in UI)
+-- 14. API Tokens (stores SHA-256 digest of raw token; prefix only shown in UI)
 CREATE TABLE IF NOT EXISTS api_tokens (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -282,7 +226,7 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
--- 20. Immutable Control Plane Audit Trail
+-- 15. Immutable Control Plane Audit Trail
 CREATE TABLE IF NOT EXISTS audit_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER,

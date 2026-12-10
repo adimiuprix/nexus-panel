@@ -8,7 +8,9 @@ interface SecurityPageProps {
 export default function SecurityPage({ mode }: SecurityPageProps) {
   const {
     state,
+    stateLoading,
     host,
+    fetchState,
     handleToggleFirewall,
     handleAddFirewallRule,
     handleRemoveFirewallRule,
@@ -23,9 +25,15 @@ export default function SecurityPage({ mode }: SecurityPageProps) {
       mode={mode}
       hostname={host.hostname}
       firewallEnabled={Boolean(state.firewallEnabled)}
+      firewallInstalled={Boolean(state.firewallInstalled)}
+      firewallDefaultPolicy={state.firewallDefaultPolicy ?? ''}
       firewallRules={state.firewallRules}
       fail2banJails={state.fail2banJails}
+      fail2banInstalled={Boolean(state.fail2banInstalled)}
+      fail2banRunning={Boolean(state.fail2banRunning)}
       sslCertificates={state.sslCertificates}
+      isRefreshing={stateLoading}
+      onRefreshLive={fetchState}
       onToggleFirewall={handleToggleFirewall}
       onAddFirewallRule={handleAddFirewallRule}
       onRemoveFirewallRule={handleRemoveFirewallRule}

@@ -1,13 +1,14 @@
-import { execSql, getMap, mapBackupRow, mapCronJobRow, queryMaps } from '../db';
+import { execSql, getMap, mapBackupRow } from '../db';
 import {
   createBackupArchiveOnDisk,
+  createCronJobOnOs,
   deleteBackupArchiveOnDisk,
-  syncCrontabOnOs,
+  deleteCronJobOnOs,
+  toggleCronJobOnOs,
   verifyBackupArchiveOnDisk,
 } from '../linuxShell';
 import { buildLiveVpsHost } from '../metrics';
-import { parseCronExpression } from '../nexusRules';
-import type { BackupArchive, CronJob, UserAccount } from '../types';
+import type { BackupArchive, UserAccount } from '../types';
 import { BaseService } from './BaseService';
 
 export interface CreateCronPayload {
@@ -23,90 +24,61 @@ export interface CreateBackupPayload {
 }
 
 export class AutomationService extends BaseService {
-  private async syncActiveCrontab() {
-    const allJobs = queryMaps('SELECT * FROM cron_jobs ORDER BY id ASC').map(mapCronJobRow);
-    return syncCrontabOnOs(allJobs);
-  }
-
   async createCron(actor: UserAccount, payload: CreateCronPayload, ipAddress: string) {
-    const parsed = parseCronExpression(payload.expression ?? '');
-    if (!parsed.valid) return { error: parsed.error };
-    const name = (payload.name ?? '').trim();
-    const command = (payload.command ?? '').trim();
-    if (!name || !command) return { error: 'Cron job name and command are required.' };
+    const res = await createCronJobOnOs(payload);
+    if (!res.ok || !res.cronJob) {
+      return { error: res.error || 'Failed to register OS cron job.' };
+    }
 
-    const sysUser = (payload.user ?? '').trim() || 'www-data';
-    const expression = (payload.expression ?? '').trim();
-    const nextRunAt = new Date(Date.now() + 60_000).toISOString();
-
-    const ins = execSql(
-      `INSERT INTO cron_jobs (name, expression, human_schedule, command, sys_user, enabled, last_run_at, last_exit_code, next_run_at)
-       VALUES (?, ?, ?, ?, ?, 1, 'Never', 0, ?)`,
-      [name, expression, parsed.description, command, sysUser, nextRunAt],
-    );
-
-    const cronJob: CronJob = {
-      id: String(ins.lastInsertRowid),
-      name,
-      expression,
-      humanSchedule: parsed.description,
-      command,
-      user: sysUser,
-      enabled: true,
-      lastRunAt: 'Never',
-      lastExitCode: 0,
-      nextRunAt,
-    };
-
-    const syncRes = await this.syncActiveCrontab();
     this.appendAudit(
       actor,
       'CRON_CREATE',
-      cronJob.name,
-      `Scheduled "${cronJob.expression}" (${cronJob.humanSchedule}; ${syncRes.note})`,
+      res.cronJob.name,
+      `Scheduled "${res.cronJob.expression}" (${res.cronJob.humanSchedule}; ${res.note})`,
       'info',
       ipAddress,
     );
-    return { cronJob };
+    return { cronJob: res.cronJob };
   }
 
-  async toggleCron(actor: UserAccount, id: string, ipAddress: string): Promise<boolean> {
-    const numericId = this.parseNumericId(id);
-    if (numericId <= 0) return false;
-    const row = getMap('SELECT * FROM cron_jobs WHERE id = ?', [numericId]);
-    if (!row) return false;
-    const job = mapCronJobRow(row);
-    const nextEnabled = !job.enabled;
-    execSql('UPDATE cron_jobs SET enabled = ? WHERE id = ?', [nextEnabled ? 1 : 0, numericId]);
-    const syncRes = await this.syncActiveCrontab();
+  async toggleCron(
+    actor: UserAccount,
+    id: string,
+    ipAddress: string,
+  ): Promise<{ ok: boolean; error?: string; notFound?: boolean }> {
+    const res = await toggleCronJobOnOs(id);
+    if (!res.ok || !res.cronJob) {
+      return { ok: false, error: res.error, notFound: res.notFound };
+    }
     this.appendAudit(
       actor,
       'CRON_TOGGLE',
-      job.name,
-      `${nextEnabled ? 'Enabled' : 'Paused'} scheduled job (${syncRes.note})`,
+      res.cronJob.name,
+      `${res.cronJob.enabled ? 'Enabled' : 'Paused'} OS scheduled job (${res.note})`,
       'info',
       ipAddress,
     );
-    return true;
+    return { ok: true };
   }
 
-  async deleteCron(actor: UserAccount, id: string, ipAddress: string): Promise<boolean> {
-    const numericId = this.parseNumericId(id);
-    if (numericId <= 0) return false;
-    const row = getMap('SELECT * FROM cron_jobs WHERE id = ?', [numericId]);
-    if (!row) return false;
-    const removed = mapCronJobRow(row);
-    execSql('DELETE FROM cron_jobs WHERE id = ?', [numericId]);
-    const syncRes = await this.syncActiveCrontab();
+  async deleteCron(
+    actor: UserAccount,
+    id: string,
+    ipAddress: string,
+  ): Promise<{ ok: boolean; error?: string; notFound?: boolean }> {
+    const res = await deleteCronJobOnOs(id);
+    if (!res.ok || !res.removed) {
+      return { ok: false, error: res.error, notFound: res.notFound };
+    }
     this.appendAudit(
       actor,
       'CRON_DELETE',
-      removed.name,
-      `Deleted cron job (${syncRes.note})`,
+      res.removed.name,
+      `Deleted OS cron job (${res.note})`,
       'warning',
       ipAddress,
     );
-    return true;
+    return { ok: true };
   }
 
   async createBackup(

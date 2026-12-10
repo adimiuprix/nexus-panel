@@ -4,22 +4,23 @@ import {
   mapApiTokenRow,
   mapAuditLogRow,
   mapBackupRow,
-  mapCronJobRow,
   mapDatabaseRow,
   mapDatabaseUserRow,
   mapDeploymentRow,
-  mapFail2banRow,
-  mapFirewallRuleRow,
   mapPhpVersionRow,
   mapRuntimeProcessRow,
-  mapServiceRow,
   mapSslCertRow,
   mapThresholdsRow,
   mapUserRow,
   mapWebsiteRow,
   queryMaps,
-  rowBool,
 } from '../db';
+import {
+  readLiveCronJobsOnOs,
+  readLiveFail2banStateOnOs,
+  readLiveFirewallStateOnOs,
+  readLiveServicesOnOs,
+} from '../linuxShell';
 import { buildLiveVpsHost, getCachedMetrics } from '../metrics';
 import type { AppStatePayload, MetricSample, TimeRange, UserAccount, VpsHost } from '../types';
 import { BaseService } from './BaseService';
@@ -121,12 +122,16 @@ export class TelemetryService extends BaseService {
     return samples;
   }
 
-  getAppState(currentUser: UserAccount): AppStatePayload {
+  async getAppState(currentUser: UserAccount): Promise<AppStatePayload> {
     const liveHost = buildLiveVpsHost();
-    const fwRow = getMap('SELECT enabled FROM firewall_states WHERE id = 1 LIMIT 1');
-    const firewallEnabled = fwRow ? rowBool(fwRow, 'enabled') : false;
-
     const thresholdsRow = getMap('SELECT * FROM alert_thresholds WHERE id = 1');
+
+    const [liveFirewall, liveFail2ban, liveServices, liveCron] = await Promise.all([
+      readLiveFirewallStateOnOs(),
+      readLiveFail2banStateOnOs(),
+      readLiveServicesOnOs(),
+      readLiveCronJobsOnOs(),
+    ]);
 
     return {
       currentUser,
@@ -136,13 +141,20 @@ export class TelemetryService extends BaseService {
       runtimeProcesses: queryMaps('SELECT * FROM runtime_processes ORDER BY id ASC').map(mapRuntimeProcessRow),
       databases: queryMaps('SELECT * FROM databases ORDER BY id DESC').map(mapDatabaseRow),
       databaseUsers: queryMaps('SELECT * FROM database_users ORDER BY id DESC').map(mapDatabaseUserRow),
-      firewallRules: queryMaps('SELECT * FROM firewall_rules ORDER BY id ASC').map(mapFirewallRuleRow),
-      firewallEnabled,
-      fail2banJails: queryMaps('SELECT * FROM fail2ban_jails ORDER BY id ASC').map(mapFail2banRow),
+      firewallRules: liveFirewall.rules,
+      firewallEnabled: liveFirewall.enabled,
+      firewallInstalled: liveFirewall.installed,
+      firewallDefaultPolicy: liveFirewall.defaultPolicy,
+      fail2banJails: liveFail2ban.jails,
+      fail2banInstalled: liveFail2ban.installed,
+      fail2banRunning: liveFail2ban.running,
       sslCertificates: queryMaps('SELECT * FROM ssl_certificates ORDER BY id DESC').map(mapSslCertRow),
       deployments: queryMaps('SELECT * FROM deployments ORDER BY id DESC').map(mapDeploymentRow),
-      services: queryMaps('SELECT * FROM services ORDER BY id ASC').map(mapServiceRow),
-      cronJobs: queryMaps('SELECT * FROM cron_jobs ORDER BY id DESC').map(mapCronJobRow),
+      services: liveServices.services,
+      initSystem: liveServices.initSystem,
+      cronJobs: liveCron.cronJobs,
+      cronDaemonInstalled: liveCron.cronDaemonInstalled,
+      cronDaemonRunning: liveCron.cronDaemonRunning,
       backups: queryMaps('SELECT * FROM backups ORDER BY id DESC').map(mapBackupRow),
       alerts: queryMaps('SELECT * FROM alerts ORDER BY id DESC').map(mapAlertRow),
       alertThresholds: mapThresholdsRow(thresholdsRow),

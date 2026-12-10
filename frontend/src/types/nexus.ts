@@ -259,6 +259,25 @@ export interface SystemService {
   cpuPercent: number;
   uptime: string;
   recentLogs: string[];
+  description?: string;
+  execStart?: string;
+  workingDirectory?: string;
+  runAsUser?: string;
+  pid?: number;
+  custom?: boolean;
+  initSystem?: 'systemd' | 'sysvinit';
+}
+
+export interface CreateServicePayload {
+  name: string;
+  displayName?: string;
+  description?: string;
+  execStart: string;
+  workingDirectory?: string;
+  runAsUser?: string;
+  category: SystemService['category'];
+  autoStart: boolean;
+  enabledOnBoot: boolean;
 }
 
 export interface CronJob {
@@ -272,6 +291,9 @@ export interface CronJob {
   lastRunAt: string;
   lastExitCode: number;
   nextRunAt: string;
+  source?: string;
+  readOnly?: boolean;
+  custom?: boolean;
 }
 
 export interface BackupArchive {
@@ -358,11 +380,18 @@ export interface AppStatePayload {
   databaseUsers: DatabaseUser[];
   firewallRules: FirewallRule[];
   firewallEnabled: boolean;
+  firewallInstalled?: boolean;
+  firewallDefaultPolicy?: string;
   fail2banJails: Fail2banJail[];
+  fail2banInstalled?: boolean;
+  fail2banRunning?: boolean;
   sslCertificates: SslCertificate[];
   deployments: DeploymentRecord[];
   services: SystemService[];
+  initSystem?: 'systemd' | 'sysvinit';
   cronJobs: CronJob[];
+  cronDaemonInstalled?: boolean;
+  cronDaemonRunning?: boolean;
   backups: BackupArchive[];
   alerts: AlertEvent[];
   alertThresholds: AlertRuleThresholds;

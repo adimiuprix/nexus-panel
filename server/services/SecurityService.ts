@@ -2,17 +2,18 @@ import net from 'node:net';
 import {
   execSql,
   getMap,
-  mapFail2banRow,
-  mapFirewallRuleRow,
   mapSslCertRow,
   mapWebsiteRow,
-  rowBool,
 } from '../db';
 import {
+  extractAddedUfwDeleteTokens,
   findBinary,
   isSystemdAvailable,
   provisionSslCertificateOnOs,
   readCertificateMetadataOnOs,
+  readLiveFail2banJailOnOs,
+  readLiveFail2banStateOnOs,
+  readLiveFirewallStateOnOs,
   removeSslCertificateOnOs,
   resolvePhpFpmSocketPath,
   runSafeCommand,
@@ -37,33 +38,52 @@ export interface AddFirewallRulePayload {
 }
 
 export class SecurityService extends BaseService {
-  async toggleFirewall(actor: UserAccount, ipAddress: string): Promise<boolean> {
-    const row = getMap('SELECT enabled FROM firewall_states WHERE id = 1');
-    const enabled = row ? rowBool(row, 'enabled') : false;
-    const nextEnabled = !enabled;
-
-    let osNote = 'panel state';
-    const ufwBin = await findBinary('ufw');
-    if (ufwBin) {
-      const res = await runSafeCommand('ufw', ['--force', nextEnabled ? 'enable' : 'disable']);
-      if (res.success) osNote = `ufw ${nextEnabled ? 'enabled' : 'disabled'}`;
+  async toggleFirewall(
+    actor: UserAccount,
+    ipAddress: string,
+  ): Promise<{ enabled: boolean; error?: string; status?: number }> {
+    const current = await readLiveFirewallStateOnOs();
+    if (!current.installed) {
+      return {
+        enabled: false,
+        status: 503,
+        error: 'UFW is not installed on this Linux host.',
+      };
     }
 
-    execSql('INSERT OR REPLACE INTO firewall_states (id, enabled) VALUES (1, ?)', [
-      nextEnabled ? 1 : 0,
-    ]);
+    const nextEnabled = !current.enabled;
+    const res = await runSafeCommand('ufw', ['--force', nextEnabled ? 'enable' : 'disable']);
+    if (!res.success) {
+      return {
+        enabled: current.enabled,
+        status: 400,
+        error: res.stderr || res.stdout || 'Failed to update UFW firewall status.',
+      };
+    }
+
+    const after = await readLiveFirewallStateOnOs();
     this.appendAudit(
       actor,
       'FIREWALL_TOGGLE',
       'ufw',
-      `${nextEnabled ? 'Enabled' : 'Disabled'} UFW firewall (${osNote})`,
+      `${after.enabled ? 'Enabled' : 'Disabled'} UFW firewall on Linux host`,
       'high-risk',
       ipAddress,
     );
-    return nextEnabled;
+    return { enabled: after.enabled };
   }
 
-  async addFirewallRule(actor: UserAccount, payload: AddFirewallRulePayload, ipAddress: string) {
+  async addFirewallRule(
+    actor: UserAccount,
+    payload: AddFirewallRulePayload,
+    ipAddress: string,
+  ): Promise<{
+    rule?: FirewallRule;
+    error?: string;
+    status?: number;
+    requiresConfirmation?: boolean;
+    warning?: string;
+  }> {
     const action: 'ALLOW' | 'DENY' = payload.action === 'DENY' ? 'DENY' : 'ALLOW';
     const check = validatePortRule(
       payload.port ?? '',
@@ -74,47 +94,67 @@ export class SecurityService extends BaseService {
     if (!check.valid) {
       return {
         error: check.error,
+        status: 400,
         requiresConfirmation: check.requiresConfirmation,
         warning: check.warning,
       };
     }
 
-    const protocol: FirewallRule['protocol'] = payload.protocol || 'TCP';
-    const sourceIp = (payload.sourceIp ?? '').trim() || '0.0.0.0/0';
-    const comment = (payload.comment ?? '').trim() || 'Custom UFW policy';
-    const port = (payload.port ?? '').trim();
-
-    let osNote = 'panel state';
     const ufwBin = await findBinary('ufw');
-    if (ufwBin && /^[0-9:-]+$/.test(port)) {
-      const verb = action === 'DENY' ? 'deny' : 'allow';
-      const args: string[] = [verb];
-      if (sourceIp && sourceIp !== '0.0.0.0/0') {
-        args.push('from', sourceIp, 'to', 'any', 'port', port);
-      } else {
-        args.push(protocol === 'ANY' ? port : `${port}/${protocol.toLowerCase()}`);
-      }
-      if (sourceIp && sourceIp !== '0.0.0.0/0' && protocol !== 'ANY') {
-        args.push('proto', protocol.toLowerCase());
-      }
-      const res = await runSafeCommand('ufw', args);
-      if (res.success) osNote = `ufw ${args.join(' ')}`;
+    if (!ufwBin) {
+      return {
+        error: 'UFW is not installed on this Linux host.',
+        status: 503,
+      };
     }
 
-    const ins = execSql(
-      `INSERT INTO firewall_rules (port, protocol, action, source_ip, comment, protected)
-       VALUES (?, ?, ?, ?, ?, 0)`,
-      [port, protocol, action, sourceIp, comment],
-    );
+    const protocol: FirewallRule['protocol'] =
+      payload.protocol === 'UDP' || payload.protocol === 'ANY' ? payload.protocol : 'TCP';
+    const rawSource = (payload.sourceIp ?? '').trim();
+    const sourceIp = !rawSource || rawSource === '0.0.0.0/0' || rawSource === 'Anywhere' ? 'Anywhere' : rawSource;
+    const cleanComment = (payload.comment ?? '').replace(/[\r\n\0'"]/g, '').trim().slice(0, 120);
+    const port = (payload.port ?? '').trim();
 
-    const rule: FirewallRule = {
-      id: String(ins.lastInsertRowid),
+    const verb = action === 'DENY' ? 'deny' : 'allow';
+    const args: string[] = [verb];
+    if (sourceIp !== 'Anywhere') {
+      args.push('from', sourceIp, 'to', 'any', 'port', port);
+      if (protocol !== 'ANY') {
+        args.push('proto', protocol.toLowerCase());
+      }
+    } else {
+      args.push(protocol === 'ANY' ? port : `${port}/${protocol.toLowerCase()}`);
+    }
+    if (cleanComment) {
+      args.push('comment', cleanComment);
+    }
+
+    const res = await runSafeCommand('ufw', args);
+    if (!res.success) {
+      return {
+        error: res.stderr || res.stdout || 'Failed to apply UFW rule on Linux host.',
+        status: 400,
+      };
+    }
+
+    const liveFw = await readLiveFirewallStateOnOs();
+    const matched = [...liveFw.rules]
+      .reverse()
+      .find(
+        (r) =>
+          r.port === port &&
+          r.action === action &&
+          (protocol === 'ANY' || r.protocol === protocol || r.protocol === 'ANY'),
+      );
+
+    const rule: FirewallRule = matched ?? {
+      id: String(liveFw.rules.length || 1),
       port,
       protocol,
       action,
       sourceIp,
-      comment,
-      protected: false,
+      comment: cleanComment || 'UFW live rule',
+      protected: action === 'ALLOW' && (port === '22' || port === '3000'),
     };
 
     const severity = rule.action === 'DENY' ? 'warning' : 'info';
@@ -122,42 +162,77 @@ export class SecurityService extends BaseService {
       actor,
       'FIREWALL_ADD_RULE',
       `ufw:${rule.port}/${rule.protocol}`,
-      `${rule.action} from ${rule.sourceIp} (${osNote})`,
+      `${rule.action} from ${rule.sourceIp} (live ufw)`,
       severity,
       ipAddress,
     );
     return { rule };
   }
 
-  async removeFirewallRule(actor: UserAccount, id: string, ipAddress: string): Promise<boolean> {
-    const numericId = this.parseNumericId(id);
-    if (numericId <= 0) return false;
-    const row = getMap('SELECT * FROM firewall_rules WHERE id = ?', [numericId]);
-    if (!row) return false;
-    const removed = mapFirewallRuleRow(row);
-
-    let osNote = 'panel state';
+  async removeFirewallRule(
+    actor: UserAccount,
+    id: string,
+    ipAddress: string,
+  ): Promise<{ ok: boolean; status?: number; error?: string }> {
     const ufwBin = await findBinary('ufw');
-    if (ufwBin && /^[0-9:-]+$/.test(removed.port)) {
-      const verb = removed.action === 'DENY' ? 'deny' : 'allow';
-      const target =
-        removed.protocol === 'ANY'
-          ? removed.port
-          : `${removed.port}/${removed.protocol.toLowerCase()}`;
-      const res = await runSafeCommand('ufw', ['--force', 'delete', verb, target]);
-      if (res.success) osNote = `ufw delete ${verb} ${target}`;
+    if (!ufwBin) {
+      return { ok: false, status: 503, error: 'UFW is not installed on this Linux host.' };
     }
 
-    execSql('DELETE FROM firewall_rules WHERE id = ?', [numericId]);
-    this.appendAudit(
-      actor,
-      'FIREWALL_REMOVE_RULE',
-      `ufw:${removed.port}/${removed.protocol}`,
-      `Removed ${removed.action} rule (${osNote})`,
-      'warning',
-      ipAddress,
-    );
-    return true;
+    const cleanId = id.trim();
+    if (/^\d+$/.test(cleanId)) {
+      const liveFw = await readLiveFirewallStateOnOs();
+      const existing = liveFw.rules.find((r) => r.id === cleanId);
+      if (!existing) {
+        return { ok: false, status: 404, error: 'Firewall rule not found.' };
+      }
+
+      const res = await runSafeCommand('ufw', ['--force', 'delete', cleanId]);
+      if (!res.success) {
+        return {
+          ok: false,
+          status: 400,
+          error: res.stderr || res.stdout || 'Failed to delete UFW rule on host.',
+        };
+      }
+
+      this.appendAudit(
+        actor,
+        'FIREWALL_REMOVE_RULE',
+        `ufw:${existing.port}/${existing.protocol}`,
+        `Removed ${existing.action} rule #${cleanId} (live ufw)`,
+        'warning',
+        ipAddress,
+      );
+      return { ok: true };
+    }
+
+    if (/^added-\d+$/.test(cleanId)) {
+      const addedRes = await runSafeCommand('ufw', ['show', 'added']);
+      const tokens = addedRes.success ? extractAddedUfwDeleteTokens(addedRes.stdout, cleanId) : null;
+      if (!tokens) {
+        return { ok: false, status: 404, error: 'Firewall rule not found.' };
+      }
+      const res = await runSafeCommand('ufw', ['--force', 'delete', ...tokens]);
+      if (!res.success) {
+        return {
+          ok: false,
+          status: 400,
+          error: res.stderr || res.stdout || 'Failed to delete queued UFW rule on host.',
+        };
+      }
+      this.appendAudit(
+        actor,
+        'FIREWALL_REMOVE_RULE',
+        `ufw:${cleanId}`,
+        `Removed queued rule ${tokens.join(' ')} (live ufw)`,
+        'warning',
+        ipAddress,
+      );
+      return { ok: true };
+    }
+
+    return { ok: false, status: 404, error: 'Firewall rule not found.' };
   }
 
   async unbanIp(
@@ -165,39 +240,53 @@ export class SecurityService extends BaseService {
     jailId: string,
     ipToUnban: string,
     ipAddress: string,
-  ): Promise<Fail2banJail | null> {
+  ): Promise<{ jail?: Fail2banJail; status?: number; error?: string }> {
     const cleanIp = ipToUnban.trim();
-    if (net.isIP(cleanIp) === 0) return null;
-
-    const numericJailId = this.parseNumericId(jailId);
-    if (numericJailId <= 0) return null;
-    const row = getMap('SELECT * FROM fail2ban_jails WHERE id = ?', [numericJailId]);
-    if (!row) return null;
-    const jail = mapFail2banRow(row);
-
-    let osNote = 'panel state';
-    if (/^[a-zA-Z0-9._-]+$/.test(jail.jail)) {
-      const f2bBin = await findBinary('fail2ban-client');
-      if (f2bBin) {
-        const res = await runSafeCommand('fail2ban-client', ['set', jail.jail, 'unbanip', cleanIp]);
-        if (res.success) osNote = `fail2ban-client unbanned ${cleanIp}`;
-      }
+    if (net.isIP(cleanIp) === 0) {
+      return { status: 400, error: 'Invalid IP address.' };
     }
 
-    jail.bannedIps = jail.bannedIps.filter((b) => b !== cleanIp);
-    execSql('UPDATE fail2ban_jails SET banned_ips_json = ? WHERE id = ?', [
-      JSON.stringify(jail.bannedIps),
-      numericJailId,
-    ]);
+    const cleanJail = jailId.trim();
+    if (!/^[a-zA-Z0-9._-]+$/.test(cleanJail)) {
+      return { status: 404, error: 'Invalid Fail2ban jail identifier.' };
+    }
+
+    const liveF2b = await readLiveFail2banStateOnOs();
+    if (!liveF2b.installed) {
+      return { status: 503, error: 'Fail2ban is not installed on this Linux host.' };
+    }
+    if (!liveF2b.running) {
+      return { status: 503, error: 'Fail2ban service is not running on this Linux host.' };
+    }
+
+    const matched = liveF2b.jails.find((j) => j.jail === cleanJail);
+    if (!matched) {
+      return { status: 404, error: `Fail2ban jail "${cleanJail}" not found.` };
+    }
+
+    const res = await runSafeCommand('fail2ban-client', ['set', cleanJail, 'unbanip', cleanIp]);
+    if (!res.success) {
+      return {
+        status: 400,
+        error: res.stderr || res.stdout || `Failed to unban ${cleanIp} from ${cleanJail}.`,
+      };
+    }
+
+    const updated =
+      (await readLiveFail2banJailOnOs(cleanJail)) ?? {
+        ...matched,
+        bannedIps: matched.bannedIps.filter((b) => b !== cleanIp),
+      };
+
     this.appendAudit(
       actor,
       'FAIL2BAN_UNBAN',
-      jail.jail,
-      `Unbanned IP ${cleanIp} (${osNote})`,
+      cleanJail,
+      `Unbanned IP ${cleanIp} via fail2ban-client`,
       'info',
       ipAddress,
     );
-    return jail;
+    return { jail: updated };
   }
 
   async issueSsl(actor: UserAccount, domain: string, keyType: string, ipAddress: string) {
