@@ -232,6 +232,20 @@ export interface SslCertificate {
   keyType: string;
 }
 
+export interface DeploymentEnvVar {
+  key: string;
+  value: string;
+  masked: boolean;
+}
+
+export interface DeploymentCommit {
+  hash: string;
+  shortHash: string;
+  message: string;
+  author: string;
+  relativeDate: string;
+}
+
 export interface DeploymentRecord {
   id: string;
   websiteId: string;
@@ -239,14 +253,37 @@ export interface DeploymentRecord {
   framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python' | 'Go';
   repository: string;
   branch: string;
+  targetPath: string;
   commitHash: string;
+  previousCommitHash?: string;
+  commitMessage?: string;
   buildCommand: string;
   deployCommand: string;
-  envVars: { key: string; value: string; masked: boolean }[];
+  envVars: DeploymentEnvVar[];
   status: 'succeeded' | 'running' | 'failed' | 'rolled_back';
   durationSec: number;
   deployedAt: string;
   logLines: string[];
+}
+
+export interface CreateDeploymentPayload {
+  appName: string;
+  framework: DeploymentRecord['framework'];
+  repository: string;
+  branch: string;
+  websiteId?: string;
+  targetPath?: string;
+  buildCommand: string;
+  deployCommand: string;
+  envVars?: DeploymentEnvVar[];
+}
+
+export interface UpdateDeploymentPayload {
+  branch?: string;
+  buildCommand?: string;
+  deployCommand?: string;
+  targetPath?: string;
+  websiteId?: string;
 }
 
 export interface SystemService {

@@ -470,6 +470,67 @@ async function startServer() {
   });
 
   /* --- Deployments --- */
+  app.get('/api/deployments/:id/stream', requireAuth, (req: AuthedRequest, res) => {
+    const id = String(req.params.id ?? '');
+    const dep = controlPlane.deployments.getDeploymentById(id);
+    if (!dep) {
+      res.status(404).json({ error: 'Deployment not found.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') {
+      res.flushHeaders();
+    }
+
+    const sendEvent = (event: string, data: unknown) => {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    sendEvent('snapshot', { deployment: dep });
+
+    if (!controlPlane.deployments.isRunning(id) && dep.status !== 'running') {
+      sendEvent('done', { deployment: dep });
+      res.end();
+      return;
+    }
+
+    const unsubscribe = controlPlane.deployments.subscribeStream(id, (ev) => {
+      if (ev.type === 'snapshot' && ev.deployment) {
+        sendEvent('snapshot', { deployment: ev.deployment });
+      } else if (ev.type === 'log' && ev.line !== undefined) {
+        sendEvent('log', { line: ev.line });
+      } else if (ev.type === 'done' && ev.deployment) {
+        sendEvent('done', { deployment: ev.deployment });
+        clearInterval(heartbeat);
+        unsubscribe();
+        res.end();
+      }
+    });
+
+    const heartbeat = setInterval(() => {
+      res.write(': keepalive\n\n');
+    }, 15_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
+  });
+
+  app.get('/api/deployments/:id/commits', requireAuth, async (req: AuthedRequest, res) => {
+    const id = String(req.params.id ?? '');
+    const result = await controlPlane.deployments.getDeploymentCommits(id);
+    if (result.notFound) {
+      res.status(404).json({ error: result.error || 'Deployment not found.' });
+      return;
+    }
+    res.json({ commits: result.commits, error: result.error });
+  });
+
   app.post('/api/deployments', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
     const result = await controlPlane.deployments.createDeployment(req.user!, req.body ?? {}, getClientIp(req));
     if (result.error) {
@@ -480,19 +541,110 @@ async function startServer() {
   });
 
   app.post('/api/deployments/:id/trigger', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
-    if (!(await controlPlane.deployments.triggerDeploy(req.user!, String(req.params.id ?? ''), getClientIp(req)))) {
-      res.status(404).json({ error: 'Deployment not found.' });
+    const result = await controlPlane.deployments.triggerDeploy(
+      req.user!,
+      String(req.params.id ?? ''),
+      getClientIp(req),
+    );
+    if (result.notFound) {
+      res.status(404).json({ error: result.error || 'Deployment not found.' });
       return;
     }
-    res.json({ ok: true });
+    if (result.conflict) {
+      res.status(409).json({ error: result.error || 'Deployment already running.' });
+      return;
+    }
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(202).json({ ok: true, deployment: result.deployment });
   });
 
   app.post('/api/deployments/:id/rollback', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
-    if (!(await controlPlane.deployments.rollbackDeployment(req.user!, String(req.params.id ?? ''), getClientIp(req)))) {
-      res.status(404).json({ error: 'Deployment not found.' });
+    const targetCommit = typeof req.body?.targetCommit === 'string' ? req.body.targetCommit : undefined;
+    const result = await controlPlane.deployments.rollbackDeployment(
+      req.user!,
+      String(req.params.id ?? ''),
+      targetCommit,
+      getClientIp(req),
+    );
+    if (result.notFound) {
+      res.status(404).json({ error: result.error || 'Deployment not found.' });
       return;
     }
-    res.json({ ok: true });
+    if (result.conflict) {
+      res.status(409).json({ error: result.error || 'Deployment already running.' });
+      return;
+    }
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(202).json({ ok: true, deployment: result.deployment });
+  });
+
+  app.put('/api/deployments/:id/env', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
+    const result = await controlPlane.deployments.updateDeploymentEnv(
+      req.user!,
+      String(req.params.id ?? ''),
+      req.body?.envVars,
+      getClientIp(req),
+    );
+    if (result.notFound) {
+      res.status(404).json({ error: result.error || 'Deployment not found.' });
+      return;
+    }
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ deployment: result.deployment });
+  });
+
+  app.patch('/api/deployments/:id', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
+    const result = await controlPlane.deployments.updateDeploymentConfig(
+      req.user!,
+      String(req.params.id ?? ''),
+      req.body ?? {},
+      getClientIp(req),
+    );
+    if (result.notFound) {
+      res.status(404).json({ error: result.error || 'Deployment not found.' });
+      return;
+    }
+    if (result.conflict) {
+      res.status(409).json({ error: result.error || 'Deployment is currently running.' });
+      return;
+    }
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ deployment: result.deployment });
+  });
+
+  app.delete('/api/deployments/:id', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
+    const purgeFiles = req.query.purgeFiles === 'true' || req.query.purgeFiles === '1';
+    const result = await controlPlane.deployments.deleteDeployment(
+      req.user!,
+      String(req.params.id ?? ''),
+      purgeFiles,
+      getClientIp(req),
+    );
+    if (result.notFound) {
+      res.status(404).json({ error: result.error || 'Deployment not found.' });
+      return;
+    }
+    if (result.conflict) {
+      res.status(409).json({ error: result.error || 'Cannot delete running deployment.' });
+      return;
+    }
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Failed deleting deployment.' });
+      return;
+    }
+    res.json({ ok: true, purged: Boolean(result.purged) });
   });
 
   /* --- Cron & Backups --- */

@@ -2,8 +2,11 @@ import type {
   AlertRuleThresholds,
   AppStatePayload,
   BackupArchive,
+  CreateDeploymentPayload,
   CreateServicePayload,
   CronJob,
+  DeploymentCommit,
+  DeploymentEnvVar,
   DeploymentRecord,
   Fail2banJail,
   FileEntry,
@@ -15,6 +18,7 @@ import type {
   SslCertificate,
   SystemService,
   TimeRange,
+  UpdateDeploymentPayload,
   UserAccount,
   UserRole,
   VpsHost,
@@ -452,30 +456,175 @@ export function deleteSslApi(id: string): Promise<{ ok?: boolean; error?: string
 }
 
 /* --- Deployments --- */
-export function createDeploymentApi(payload: {
-  appName: string;
-  framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python' | 'Go';
-  repository: string;
-  branch: string;
-  buildCommand: string;
-  deployCommand: string;
-}): Promise<{ deployment?: DeploymentRecord; error?: string }> {
+export function createDeploymentApi(
+  payload: CreateDeploymentPayload,
+): Promise<{ deployment?: DeploymentRecord; error?: string }> {
   return apiRequest<{ deployment?: DeploymentRecord }>('/api/deployments', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
 }
 
-export function triggerDeployApi(id: string): Promise<{ ok?: boolean; error?: string }> {
-  return apiRequest<{ ok?: boolean }>(`/api/deployments/${encodeURIComponent(id)}/trigger`, {
-    method: 'POST',
-  });
+export function triggerDeployApi(
+  id: string,
+): Promise<{ ok?: boolean; deployment?: DeploymentRecord; error?: string }> {
+  return apiRequest<{ ok?: boolean; deployment?: DeploymentRecord }>(
+    `/api/deployments/${encodeURIComponent(id)}/trigger`,
+    { method: 'POST' },
+  );
 }
 
-export function rollbackDeploymentApi(id: string): Promise<{ ok?: boolean; error?: string }> {
-  return apiRequest<{ ok?: boolean }>(`/api/deployments/${encodeURIComponent(id)}/rollback`, {
-    method: 'POST',
-  });
+export function rollbackDeploymentApi(
+  id: string,
+  targetCommit?: string,
+): Promise<{ ok?: boolean; deployment?: DeploymentRecord; error?: string }> {
+  return apiRequest<{ ok?: boolean; deployment?: DeploymentRecord }>(
+    `/api/deployments/${encodeURIComponent(id)}/rollback`,
+    {
+      method: 'POST',
+      body: JSON.stringify(targetCommit ? { targetCommit } : {}),
+    },
+  );
+}
+
+export function updateDeploymentEnvApi(
+  id: string,
+  envVars: DeploymentEnvVar[],
+): Promise<{ deployment?: DeploymentRecord; error?: string }> {
+  return apiRequest<{ deployment?: DeploymentRecord }>(
+    `/api/deployments/${encodeURIComponent(id)}/env`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ envVars }),
+    },
+  );
+}
+
+export function updateDeploymentConfigApi(
+  id: string,
+  patch: UpdateDeploymentPayload,
+): Promise<{ deployment?: DeploymentRecord; error?: string }> {
+  return apiRequest<{ deployment?: DeploymentRecord }>(
+    `/api/deployments/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    },
+  );
+}
+
+export function deleteDeploymentApi(
+  id: string,
+  purgeFiles = false,
+): Promise<{ ok?: boolean; purged?: boolean; error?: string }> {
+  const qs = purgeFiles ? '?purgeFiles=true' : '';
+  return apiRequest<{ ok?: boolean; purged?: boolean }>(
+    `/api/deployments/${encodeURIComponent(id)}${qs}`,
+    { method: 'DELETE' },
+  );
+}
+
+export function fetchDeploymentCommitsApi(
+  id: string,
+): Promise<{ commits?: DeploymentCommit[]; error?: string }> {
+  return apiRequest<{ commits?: DeploymentCommit[] }>(
+    `/api/deployments/${encodeURIComponent(id)}/commits`,
+  );
+}
+
+export async function streamDeploymentLogsApi(
+  id: string,
+  handlers: {
+    onSnapshot?: (dep: DeploymentRecord) => void;
+    onLog?: (line: string) => void;
+    onDone?: (dep: DeploymentRecord) => void;
+    onError?: (message: string) => void;
+  },
+  signal?: AbortSignal,
+): Promise<void> {
+  const connect = async (allowRefresh: boolean): Promise<Response> => {
+    const headers = new Headers();
+    if (authToken) {
+      headers.set('Authorization', `Bearer ${authToken}`);
+    }
+    const res = await fetch(`/api/deployments/${encodeURIComponent(id)}/stream`, {
+      credentials: 'same-origin',
+      headers,
+      signal,
+    });
+    if (res.status === 401 && allowRefresh) {
+      const refreshed = await refreshSessionApi();
+      if (refreshed?.token) {
+        return connect(false);
+      }
+      authToken = null;
+      if (unauthorizedHandler) unauthorizedHandler();
+    }
+    return res;
+  };
+
+  try {
+    const res = await connect(true);
+    if (!res.ok || !res.body) {
+      handlers.onError?.(`Stream connection failed (${res.status})`);
+      return;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+
+    const processBlock = (block: string) => {
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const rawLine of block.split('\n')) {
+        const line = rawLine.replace(/\r$/, '');
+        if (!line || line.startsWith(':')) continue;
+        if (line.startsWith('event:')) {
+          eventName = line.slice('event:'.length).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice('data:'.length).trim());
+        }
+      }
+      if (dataLines.length === 0) return;
+      try {
+        const parsed = JSON.parse(dataLines.join('\n')) as {
+          deployment?: DeploymentRecord;
+          line?: string;
+        };
+        if (eventName === 'snapshot' && parsed.deployment) {
+          handlers.onSnapshot?.(parsed.deployment);
+        } else if (eventName === 'log' && parsed.line !== undefined) {
+          handlers.onLog?.(parsed.line);
+        } else if (eventName === 'done' && parsed.deployment) {
+          handlers.onDone?.(parsed.deployment);
+        }
+      } catch {
+        // ignore malformed SSE chunk
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sepIndex = buffer.indexOf('\n\n');
+      while (sepIndex !== -1) {
+        const block = buffer.slice(0, sepIndex);
+        buffer = buffer.slice(sepIndex + 2);
+        processBlock(block);
+        sepIndex = buffer.indexOf('\n\n');
+      }
+    }
+    if (buffer.trim()) {
+      processBlock(buffer);
+    }
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return;
+    }
+    handlers.onError?.(err instanceof Error ? err.message : String(err));
+  }
 }
 
 /* --- Cron & Backups --- */

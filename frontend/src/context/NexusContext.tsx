@@ -21,6 +21,7 @@ import {
   deleteBackupApi,
   deleteCronApi,
   deleteDatabaseApi,
+  deleteDeploymentApi,
   deleteServiceApi,
   deleteSslApi,
   deleteWebsiteApi,
@@ -47,6 +48,8 @@ import {
   toggleFirewallApi,
   triggerDeployApi,
   unbanIpApi,
+  updateDeploymentConfigApi,
+  updateDeploymentEnvApi,
   updateWebsiteApi,
   type AuthStatusResponse,
 } from '../api/nexusApi';
@@ -55,10 +58,14 @@ import { clearSavedPanelRoute } from '../routes/navConfig';
 import type {
   AlertRuleThresholds,
   AppStatePayload,
+  CreateDeploymentPayload,
   CreateServicePayload,
+  DeploymentEnvVar,
+  DeploymentRecord,
   MetricSample,
   SitePreset,
   TimeRange,
+  UpdateDeploymentPayload,
   UserAccount,
   UserRole,
   VpsHost,
@@ -239,16 +246,29 @@ interface NexusContextValue {
   handleIssueSsl: (domain: string, keyType: string) => Promise<{ error?: string }>;
   handleRenewSsl: (id: string) => Promise<void>;
   handleDeleteSsl: (id: string) => Promise<void>;
-  handleCreateDeployment: (payload: {
-    appName: string;
-    framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python' | 'Go';
-    repository: string;
-    branch: string;
-    buildCommand: string;
-    deployCommand: string;
-  }) => Promise<{ error?: string }>;
-  handleTriggerDeploy: (id: string) => Promise<void>;
-  handleRollback: (id: string) => Promise<void>;
+  handleCreateDeployment: (
+    payload: CreateDeploymentPayload,
+  ) => Promise<{ deployment?: DeploymentRecord; error?: string }>;
+  handleTriggerDeploy: (
+    id: string,
+  ) => Promise<{ deployment?: DeploymentRecord; error?: string }>;
+  handleRollback: (
+    id: string,
+    targetCommit?: string,
+  ) => Promise<{ deployment?: DeploymentRecord; error?: string }>;
+  handleUpdateDeploymentEnv: (
+    id: string,
+    envVars: DeploymentEnvVar[],
+  ) => Promise<{ error?: string }>;
+  handleUpdateDeploymentConfig: (
+    id: string,
+    patch: UpdateDeploymentPayload,
+  ) => Promise<{ error?: string }>;
+  handleDeleteDeployment: (
+    id: string,
+    purgeFiles?: boolean,
+  ) => Promise<{ error?: string }>;
+  patchDeploymentInState: (deployment: DeploymentRecord) => void;
   handleCreateCron: (payload: {
     name: string;
     expression: string;
@@ -743,22 +763,25 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     [fetchState, pushToast],
   );
 
+  const patchDeploymentInState = useCallback((updated: DeploymentRecord) => {
+    setState((prev) => {
+      const exists = prev.deployments.some((d) => d.id === updated.id);
+      const nextDeployments = exists
+        ? prev.deployments.map((d) => (d.id === updated.id ? updated : d))
+        : [updated, ...prev.deployments];
+      return { ...prev, deployments: nextDeployments };
+    });
+  }, []);
+
   const handleCreateDeployment = useCallback(
-    async (payload: {
-      appName: string;
-      framework: 'Laravel' | 'Next.js' | 'Node.js' | 'PHP' | 'Python' | 'Go';
-      repository: string;
-      branch: string;
-      buildCommand: string;
-      deployCommand: string;
-    }) => {
+    async (payload: CreateDeploymentPayload) => {
       const data = await createDeploymentApi(payload);
-      if (data.error) return { error: data.error };
-      await fetchState();
-      pushToast(`Deployed ${payload.appName}.`);
-      return {};
+      if (data.error || !data.deployment) return { error: data.error || 'Failed creating pipeline.' };
+      patchDeploymentInState(data.deployment);
+      pushToast(`Pipeline "${payload.appName}" started.`);
+      return { deployment: data.deployment };
     },
-    [fetchState, pushToast],
+    [patchDeploymentInState, pushToast],
   );
 
   const handleTriggerDeploy = useCallback(
@@ -766,23 +789,75 @@ export function NexusProvider({ children }: { children: ReactNode }) {
       const res = await triggerDeployApi(id);
       if (res.error) {
         pushToast(res.error, 'err');
-        return;
+        return { error: res.error };
       }
-      await fetchState();
-      pushToast('Pulled latest commit and deployed.');
+      if (res.deployment) {
+        patchDeploymentInState(res.deployment);
+      } else {
+        await fetchState();
+      }
+      pushToast('Pull & deploy pipeline started.');
+      return { deployment: res.deployment };
     },
-    [fetchState, pushToast],
+    [fetchState, patchDeploymentInState, pushToast],
   );
 
   const handleRollback = useCallback(
-    async (id: string) => {
-      const res = await rollbackDeploymentApi(id);
+    async (id: string, targetCommit?: string) => {
+      const res = await rollbackDeploymentApi(id, targetCommit);
       if (res.error) {
         pushToast(res.error, 'err');
-        return;
+        return { error: res.error };
+      }
+      if (res.deployment) {
+        patchDeploymentInState(res.deployment);
+      } else {
+        await fetchState();
+      }
+      pushToast(`Rollback${targetCommit ? ` (${targetCommit.slice(0, 7)})` : ''} started.`);
+      return { deployment: res.deployment };
+    },
+    [fetchState, patchDeploymentInState, pushToast],
+  );
+
+  const handleUpdateDeploymentEnv = useCallback(
+    async (id: string, envVars: DeploymentEnvVar[]) => {
+      const res = await updateDeploymentEnvApi(id, envVars);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return { error: res.error };
+      }
+      if (res.deployment) patchDeploymentInState(res.deployment);
+      pushToast('Saved and synced .env file to Linux host.');
+      return {};
+    },
+    [patchDeploymentInState, pushToast],
+  );
+
+  const handleUpdateDeploymentConfig = useCallback(
+    async (id: string, patch: UpdateDeploymentPayload) => {
+      const res = await updateDeploymentConfigApi(id, patch);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return { error: res.error };
+      }
+      if (res.deployment) patchDeploymentInState(res.deployment);
+      pushToast('Updated deployment pipeline configuration.');
+      return {};
+    },
+    [patchDeploymentInState, pushToast],
+  );
+
+  const handleDeleteDeployment = useCallback(
+    async (id: string, purgeFiles = false) => {
+      const res = await deleteDeploymentApi(id, purgeFiles);
+      if (res.error) {
+        pushToast(res.error, 'err');
+        return { error: res.error };
       }
       await fetchState();
-      pushToast('Rolled back to previous release.');
+      pushToast(res.purged ? 'Pipeline and deployment directory removed.' : 'Pipeline deleted.');
+      return {};
     },
     [fetchState, pushToast],
   );
@@ -965,6 +1040,10 @@ export function NexusProvider({ children }: { children: ReactNode }) {
     handleCreateDeployment,
     handleTriggerDeploy,
     handleRollback,
+    handleUpdateDeploymentEnv,
+    handleUpdateDeploymentConfig,
+    handleDeleteDeployment,
+    patchDeploymentInState,
     handleCreateCron,
     handleToggleCron,
     handleDeleteCron,

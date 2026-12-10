@@ -56,9 +56,23 @@ export function openDatabase(): void {
     'DROP TABLE IF EXISTS firewall_states; DROP TABLE IF EXISTS firewall_rules; DROP TABLE IF EXISTS fail2ban_jails; DROP TABLE IF EXISTS services; DROP TABLE IF EXISTS cron_jobs;',
   );
   instance.exec(schemaSql);
+  ensureDeploymentColumns(instance);
 
   db = instance;
   seedDatabaseIfEmpty();
+}
+
+function ensureDeploymentColumns(instance: DatabaseSync): void {
+  const cols = new Set(getColumnNames(instance, 'deployments'));
+  if (!cols.has('target_path')) {
+    instance.exec("ALTER TABLE deployments ADD COLUMN target_path TEXT NOT NULL DEFAULT ''");
+  }
+  if (!cols.has('previous_commit_hash')) {
+    instance.exec("ALTER TABLE deployments ADD COLUMN previous_commit_hash TEXT NOT NULL DEFAULT ''");
+  }
+  if (!cols.has('commit_message')) {
+    instance.exec("ALTER TABLE deployments ADD COLUMN commit_message TEXT NOT NULL DEFAULT ''");
+  }
 }
 
 function getColumnNames(instance: DatabaseSync, table: string): string[] {
@@ -495,7 +509,10 @@ export function mapDeploymentRow(row: DbRow): DeploymentRecord {
     framework: rowStr(row, 'framework') as DeploymentRecord['framework'],
     repository: rowStr(row, 'repository'),
     branch: rowStr(row, 'branch'),
+    targetPath: rowStr(row, 'target_path'),
     commitHash: rowStr(row, 'commit_hash'),
+    previousCommitHash: rowStrOrUndefined(row, 'previous_commit_hash'),
+    commitMessage: rowStrOrUndefined(row, 'commit_message'),
     buildCommand: rowStr(row, 'build_command'),
     deployCommand: rowStr(row, 'deploy_command'),
     envVars: Array.isArray(envVars) ? envVars : [],
