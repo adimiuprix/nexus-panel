@@ -29,7 +29,6 @@ import {
   fetchAuthStatus,
   fetchTelemetryApi,
   issueSslApi,
-  loadStoredToken,
   logoutApi,
   phpActionApi,
   refreshSessionApi,
@@ -355,23 +354,9 @@ export function NexusProvider({ children }: { children: ReactNode }) {
             setupRequired: Boolean(data.setupRequired),
             envPasscodeConfigured: Boolean(data.envPasscodeConfigured),
             defaultEmail: data.defaultEmail || 'admin@nexuspanel.io',
+            hasRefreshSession: Boolean(data.hasRefreshSession),
           });
-          if (restoreSession && !data.setupRequired) {
-            // Coba restore dari localStorage token dulu (lebih reliable dari cookie cross-port)
-            const storedToken = loadStoredToken();
-            if (storedToken) {
-              setAuthToken(storedToken);
-              const appData = await fetchAppStateApi();
-              if (!appData.error && appData.currentUser) {
-                // Token masih valid — set state dan loading sekaligus agar tidak race condition
-                setState(appData);
-                setAuthLoading(false);
-                return;
-              }
-              // Token expired atau currentUser null — hapus dan coba cookie refresh
-              setAuthToken(null);
-            }
-            // Fallback: coba refresh via cookie
+          if (restoreSession && !data.setupRequired && data.hasRefreshSession) {
             const refreshed = await refreshSessionApi();
             if (refreshed?.user && refreshed.token) {
               setAuthToken(refreshed.token);

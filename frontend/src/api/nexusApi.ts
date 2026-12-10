@@ -31,31 +31,20 @@ let authToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
 let refreshPromise: Promise<RefreshSessionResponse | null> | null = null;
 
-const TOKEN_STORAGE_KEY = 'nexus-access-token';
+try {
+  if (typeof localStorage !== 'undefined') {
+    localStorage.removeItem('nexus-access-token');
+  }
+} catch {
+  // ignore storage errors
+}
 
 export function setAuthToken(token: string | null): void {
   authToken = token;
-  try {
-    if (token) {
-      localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    } else {
-      localStorage.removeItem(TOKEN_STORAGE_KEY);
-    }
-  } catch {
-    // ignore storage errors
-  }
 }
 
 export function getAuthToken(): string | null {
   return authToken;
-}
-
-export function loadStoredToken(): string | null {
-  try {
-    return localStorage.getItem(TOKEN_STORAGE_KEY);
-  } catch {
-    return null;
-  }
 }
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
@@ -66,6 +55,7 @@ export interface AuthStatusResponse {
   setupRequired: boolean;
   envPasscodeConfigured: boolean;
   defaultEmail: string;
+  hasRefreshSession?: boolean;
 }
 
 export interface RefreshSessionResponse {
@@ -807,6 +797,173 @@ export function mutateFilesApi(
 }
 
 /* --- Terminal & Diagnostics --- */
+export interface TerminalSessionSummary {
+  id: string;
+  title: string;
+  shell: string;
+  pid: number | null;
+  cwd: string;
+  cols: number;
+  rows: number;
+  status: 'running' | 'exited';
+  exitCode: number | null;
+  createdAt: string;
+  lastActivityAt: string;
+}
+
+export interface TerminalSessionListResponse {
+  sessions: TerminalSessionSummary[];
+  defaultCwd: string;
+  hostUser: string;
+}
+
+export interface TerminalStreamEvent {
+  type: 'output' | 'meta' | 'exit';
+  dataBase64?: string;
+  cwd?: string;
+  pid?: number | null;
+  status?: 'running' | 'exited';
+  code?: number | null;
+}
+
+export function listTerminalSessionsApi(): Promise<TerminalSessionListResponse & { error?: string }> {
+  return apiRequest<TerminalSessionListResponse>('/api/terminal/sessions');
+}
+
+export function createTerminalSessionApi(payload: {
+  cwd?: string;
+  cols?: number;
+  rows?: number;
+  title?: string;
+}): Promise<{ session?: TerminalSessionSummary; error?: string }> {
+  return apiRequest<{ session?: TerminalSessionSummary }>('/api/terminal/sessions', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function sendTerminalInputApi(
+  sessionId: string,
+  data: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/terminal/sessions/${encodeURIComponent(sessionId)}/input`, {
+    method: 'POST',
+    body: JSON.stringify({ data }),
+  });
+}
+
+export function resizeTerminalSessionApi(
+  sessionId: string,
+  cols: number,
+  rows: number,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/terminal/sessions/${encodeURIComponent(sessionId)}/resize`, {
+    method: 'POST',
+    body: JSON.stringify({ cols, rows }),
+  });
+}
+
+export function sendTerminalSignalApi(
+  sessionId: string,
+  signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP',
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/terminal/sessions/${encodeURIComponent(sessionId)}/signal`, {
+    method: 'POST',
+    body: JSON.stringify({ signal }),
+  });
+}
+
+export function closeTerminalSessionApi(
+  sessionId: string,
+): Promise<{ ok?: boolean; error?: string }> {
+  return apiRequest<{ ok?: boolean }>(`/api/terminal/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function streamTerminalSession(
+  sessionId: string,
+  callbacks: {
+    onEvent: (event: TerminalStreamEvent) => void;
+    onError?: (message: string) => void;
+  },
+  signal: AbortSignal,
+): Promise<void> {
+  const openStream = async (allowRefresh: boolean): Promise<Response | null> => {
+    const headers = new Headers({ Accept: 'text/event-stream' });
+    if (authToken) {
+      headers.set('Authorization', `Bearer ${authToken}`);
+    }
+    const res = await fetch(`/api/terminal/sessions/${encodeURIComponent(sessionId)}/stream`, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers,
+      signal,
+    });
+    if (res.status === 401 && allowRefresh) {
+      const refreshed = await refreshSessionApi();
+      if (refreshed?.token) {
+        return openStream(false);
+      }
+      authToken = null;
+      if (unauthorizedHandler) unauthorizedHandler();
+      return null;
+    }
+    return res;
+  };
+
+  try {
+    const res = await openStream(true);
+    if (!res) return;
+    if (!res.ok || !res.body) {
+      let msg = `Terminal stream failed (${res.status})`;
+      try {
+        const body = (await res.json()) as { error?: string };
+        if (body.error) msg = body.error;
+      } catch {
+        // ignore JSON parse failure
+      }
+      callbacks.onError?.(msg);
+      return;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (!signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let sepIdx = buffer.indexOf('\n\n');
+      while (sepIdx !== -1) {
+        const rawEvent = buffer.slice(0, sepIdx);
+        buffer = buffer.slice(sepIdx + 2);
+        sepIdx = buffer.indexOf('\n\n');
+
+        const dataLines: string[] = [];
+        for (const line of rawEvent.split('\n')) {
+          if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trimStart());
+          }
+        }
+        if (dataLines.length > 0) {
+          try {
+            const parsed = JSON.parse(dataLines.join('\n')) as TerminalStreamEvent;
+            callbacks.onEvent(parsed);
+          } catch {
+            // ignore malformed SSE chunk
+          }
+        }
+      }
+    }
+  } catch (err) {
+    if (signal.aborted) return;
+    callbacks.onError?.(err instanceof Error ? err.message : 'Terminal connection interrupted.');
+  }
+}
+
 export function execTerminalCommandApi(
   command: string,
 ): Promise<{ output?: string; error?: string }> {

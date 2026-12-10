@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { execTerminalCommandApi } from '../../api/nexusApi';
 import type { CreateServicePayload, CronJob, SystemService } from '../../types/nexus';
 import { ConfirmDangerModal } from '../ConfirmDangerModal';
 import { FaIcon } from '../FaIcon';
+import { InteractiveTerminal } from '../InteractiveTerminal';
 import {
   ActionButton,
   BannerAlert,
@@ -105,113 +105,12 @@ export function SystemView({
   const [isRefreshingCron, setIsRefreshingCron] = useState(false);
   const [deleteCronTarget, setDeleteCronTarget] = useState<CronJob | null>(null);
 
-  const [sessions, setSessions] = useState<
-    { id: string; title: string; history: { cmd: string; out: string }[] }[]
-  >([
-    {
-      id: 'term-1',
-      title: 'Session #1',
-      history: [
-        {
-          cmd: 'uname -a',
-          out: `Connected to local VPS (${hostname || 'localhost'}). Type "help" for allowlisted diagnostic commands.`,
-        },
-      ],
-    },
-  ]);
-  const [activeSessionId, setActiveSessionId] = useState('term-1');
-  const [cmdInput, setCmdInput] = useState('');
-
-  const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
-
-  const runTerminalCommand = async (e: FormEvent) => {
-    e.preventDefault();
-    const cmd = cmdInput.trim();
-    if (!cmd) return;
-    setCmdInput('');
-
-    const data = await execTerminalCommandApi(cmd);
-    const output = data.output || data.error || '';
-
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.id === activeSession.id
-          ? { ...s, history: [...s.history, { cmd, out: output }] }
-          : s,
-      ),
-    );
-    if (onCommandExecuted) {
-      await onCommandExecuted();
-    }
-  };
-
   if (mode === 'terminal') {
     return (
-      <div className="space-y-4">
-        <PageHeader
-          title="Interactive Web Terminal"
-          description="Audited multi-session console enforcing allowlisted VPS diagnostic commands."
-          actions={
-            <ActionButton
-              variant="secondary"
-              size="sm"
-              icon="plus"
-              onClick={() => {
-                const id = `term-${Date.now()}`;
-                setSessions((prev) => [
-                  ...prev,
-                  { id, title: `Session #${prev.length + 1}`, history: [] },
-                ]);
-                setActiveSessionId(id);
-              }}
-            >
-              New Session
-            </ActionButton>
-          }
-        />
-
-        <SegmentedTabs
-          ariaLabel="Terminal sessions"
-          mono
-          size="xs"
-          value={activeSession.id}
-          onChange={setActiveSessionId}
-          options={sessions.map((s) => ({ value: s.id, label: s.title }))}
-        />
-
-        <div className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-[#0B0B0C] text-[#F3F1EE] p-4 font-mono text-xs space-y-3">
-          <div className="min-h-[280px] max-h-[420px] overflow-y-auto space-y-3">
-            {activeSession.history.map((item, idx) => (
-              <div key={idx} className="space-y-1">
-                <div className="text-[#FF6D3B]">
-                  nexus-admin@{hostname || 'localhost'}:~$ {item.cmd}
-                </div>
-                <pre className="whitespace-pre-wrap text-stone-300 leading-relaxed">
-                  {item.out}
-                </pre>
-              </div>
-            ))}
-          </div>
-
-          <form
-            onSubmit={runTerminalCommand}
-            className="flex items-center gap-2 pt-2 border-t border-white/[0.08]"
-          >
-            <span className="text-[#FF6D3B] shrink-0">nexus-admin@{hostname || 'localhost'}:~$</span>
-            <input
-              type="text"
-              value={cmdInput}
-              onChange={(e) => setCmdInput(e.target.value)}
-              placeholder="uptime, df -h, free -m, nginx -t, systemctl status, help..."
-              aria-label="Terminal command input"
-              className="flex-1 bg-transparent text-slate-100 placeholder:text-slate-600 focus:outline-none"
-            />
-            <ActionButton type="submit" variant="primary" size="xs">
-              Run
-            </ActionButton>
-          </form>
-        </div>
-      </div>
+      <InteractiveTerminal
+        hostname={hostname}
+        onSessionActivity={onCommandExecuted}
+      />
     );
   }
 

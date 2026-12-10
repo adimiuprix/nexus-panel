@@ -42,6 +42,7 @@ export interface AuthStatusPayload {
   setupRequired: boolean;
   envPasscodeConfigured: boolean;
   defaultEmail: string;
+  hasRefreshSession?: boolean;
 }
 
 export function initialThresholds() {

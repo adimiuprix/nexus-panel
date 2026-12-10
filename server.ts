@@ -47,9 +47,14 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return out;
 }
 
+function isHttpsRequest(req: Request): boolean {
+  const rawProto = req.header('x-forwarded-proto') || req.protocol || 'http';
+  const proto = rawProto.split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+
 function setRefreshCookie(req: Request, res: Response, refreshToken: string): void {
-  const proto = (req.header('x-forwarded-proto') || req.protocol || 'http').toLowerCase();
-  const secure = proto === 'https' ? 'Secure; SameSite=None; Partitioned; ' : 'SameSite=Lax; ';
+  const secure = isHttpsRequest(req) ? 'Secure; SameSite=None; Partitioned; ' : 'SameSite=Lax; ';
   res.setHeader(
     'Set-Cookie',
     `${REFRESH_COOKIE_NAME}=${encodeURIComponent(refreshToken)}; HttpOnly; ${secure}Path=/api/auth; Max-Age=${REFRESH_COOKIE_MAX_AGE_SECONDS}`,
@@ -57,8 +62,7 @@ function setRefreshCookie(req: Request, res: Response, refreshToken: string): vo
 }
 
 function clearRefreshCookie(req: Request, res: Response): void {
-  const proto = (req.header('x-forwarded-proto') || req.protocol || 'http').toLowerCase();
-  const secure = proto === 'https' ? 'Secure; SameSite=None; Partitioned; ' : 'SameSite=Lax; ';
+  const secure = isHttpsRequest(req) ? 'Secure; SameSite=None; Partitioned; ' : 'SameSite=Lax; ';
   res.setHeader(
     'Set-Cookie',
     `${REFRESH_COOKIE_NAME}=; HttpOnly; ${secure}Path=/api/auth; Max-Age=0`,
@@ -138,8 +142,9 @@ async function startServer() {
   app.use(express.json({ limit: '2mb' }));
 
   /* --- Public Auth Routes --- */
-  app.get('/api/auth/status', (_req, res) => {
-    res.json(controlPlane.auth.getAuthStatus());
+  app.get('/api/auth/status', (req, res) => {
+    const cookies = parseCookies(req.header('cookie'));
+    res.json(controlPlane.auth.getAuthStatus(cookies[REFRESH_COOKIE_NAME] ?? ''));
   });
 
   app.post('/api/auth/setup', (req, res) => {
@@ -787,8 +792,172 @@ async function startServer() {
     res.json(result);
   });
 
-  /* --- Allowlisted Web Terminal --- */
-  app.post('/api/terminal/exec', requireAuth, requireWriteAccess, async (req: AuthedRequest, res) => {
+  /* --- Live Linux PTY Web Terminal --- */
+  app.get('/api/terminal/sessions', requireAuth, requireAdminAccess, (req: AuthedRequest, res) => {
+    res.json(controlPlane.terminal.listSessions(req.user!));
+  });
+
+  app.post(
+    '/api/terminal/sessions',
+    requireAuth,
+    requireAdminAccess,
+    async (req: AuthedRequest, res) => {
+      const body = (req.body ?? {}) as {
+        cwd?: string;
+        cols?: number;
+        rows?: number;
+        title?: string;
+      };
+      const result = await controlPlane.terminal.createSession(req.user!, body, getClientIp(req));
+      if (result.error || !result.session) {
+        res.status(400).json({ error: result.error || 'Failed to open Linux PTY session.' });
+        return;
+      }
+      res.status(201).json({ session: result.session });
+    },
+  );
+
+  app.get(
+    '/api/terminal/sessions/:id/stream',
+    requireAuth,
+    requireAdminAccess,
+    (req: AuthedRequest, res) => {
+      const sessionId = String(req.params.id ?? '');
+      const sub = controlPlane.terminal.subscribeSessionStream(req.user!.id, sessionId, (evt) => {
+        if (res.writableEnded) return;
+        res.write(`event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`);
+      });
+
+      if (sub.error || !sub.unsubscribe || !sub.summary) {
+        res.status(404).json({ error: sub.error || 'Terminal session not found.' });
+        return;
+      }
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      res.write(
+        `event: meta\ndata: ${JSON.stringify({
+          type: 'meta',
+          pid: sub.summary.pid,
+          cwd: sub.summary.cwd,
+          status: sub.summary.status,
+          code: sub.summary.exitCode,
+        })}\n\n`,
+      );
+
+      if (sub.replayBase64) {
+        res.write(
+          `event: output\ndata: ${JSON.stringify({
+            type: 'output',
+            dataBase64: sub.replayBase64,
+          })}\n\n`,
+        );
+      }
+
+      if (sub.summary.status === 'exited') {
+        res.write(
+          `event: exit\ndata: ${JSON.stringify({
+            type: 'exit',
+            code: sub.summary.exitCode ?? 0,
+            status: 'exited',
+          })}\n\n`,
+        );
+      }
+
+      const keepalive = setInterval(() => {
+        if (!res.writableEnded) {
+          res.write(': keepalive\n\n');
+        }
+      }, 15_000);
+
+      req.on('close', () => {
+        clearInterval(keepalive);
+        sub.unsubscribe?.();
+      });
+    },
+  );
+
+  app.post(
+    '/api/terminal/sessions/:id/input',
+    requireAuth,
+    requireAdminAccess,
+    (req: AuthedRequest, res) => {
+      const sessionId = String(req.params.id ?? '');
+      const body = (req.body ?? {}) as { data?: string };
+      const result = controlPlane.terminal.writeSessionInput(
+        req.user!.id,
+        sessionId,
+        typeof body.data === 'string' ? body.data : '',
+      );
+      if (!result.ok) {
+        res.status(400).json({ error: result.error || 'Failed to write terminal input.' });
+        return;
+      }
+      res.json({ ok: true });
+    },
+  );
+
+  app.post(
+    '/api/terminal/sessions/:id/resize',
+    requireAuth,
+    requireAdminAccess,
+    (req: AuthedRequest, res) => {
+      const sessionId = String(req.params.id ?? '');
+      const body = (req.body ?? {}) as { cols?: number; rows?: number };
+      const result = controlPlane.terminal.resizeSession(
+        req.user!.id,
+        sessionId,
+        Number(body.cols ?? 120),
+        Number(body.rows ?? 32),
+      );
+      if (!result.ok) {
+        res.status(404).json({ error: result.error || 'Terminal session not found.' });
+        return;
+      }
+      res.json({ ok: true });
+    },
+  );
+
+  app.post(
+    '/api/terminal/sessions/:id/signal',
+    requireAuth,
+    requireAdminAccess,
+    (req: AuthedRequest, res) => {
+      const sessionId = String(req.params.id ?? '');
+      const body = (req.body ?? {}) as { signal?: string };
+      const result = controlPlane.terminal.sendSessionSignal(
+        req.user!.id,
+        sessionId,
+        String(body.signal ?? 'SIGINT'),
+      );
+      if (!result.ok) {
+        res.status(400).json({ error: result.error || 'Failed to send signal.' });
+        return;
+      }
+      res.json({ ok: true });
+    },
+  );
+
+  app.delete(
+    '/api/terminal/sessions/:id',
+    requireAuth,
+    requireAdminAccess,
+    (req: AuthedRequest, res) => {
+      const sessionId = String(req.params.id ?? '');
+      const result = controlPlane.terminal.closeSession(req.user!, sessionId, getClientIp(req));
+      if (!result.ok) {
+        res.status(404).json({ error: result.error || 'Terminal session not found.' });
+        return;
+      }
+      res.json({ ok: true });
+    },
+  );
+
+  app.post('/api/terminal/exec', requireAuth, requireAdminAccess, async (req: AuthedRequest, res) => {
     const body = (req.body ?? {}) as { command?: string };
     const result = await controlPlane.terminal.execTerminalCommand(
       req.user!,
@@ -880,6 +1049,7 @@ async function startServer() {
   });
 
   const shutdown = () => {
+    controlPlane.terminal.closeAllSessions();
     server.close(() => {
       closeDatabase();
       process.exit(0);

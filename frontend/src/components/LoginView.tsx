@@ -19,6 +19,7 @@ export function LoginView({
   onAuthenticated,
 }: LoginViewProps) {
   const [email, setEmail] = useState(defaultEmail);
+  const [emailEdited, setEmailEdited] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [twoFactorCode, setTwoFactorCode] = useState('');
@@ -26,10 +27,10 @@ export function LoginView({
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (defaultEmail) {
-      setEmail((prev) => prev || defaultEmail);
+    if (defaultEmail && !emailEdited) {
+      setEmail(defaultEmail);
     }
-  }, [defaultEmail]);
+  }, [defaultEmail, emailEdited]);
 
   const isFirstRunSetup = setupRequired && !envPasscodeConfigured;
 
@@ -47,26 +48,34 @@ export function LoginView({
         return;
       }
       setSubmitting(true);
-      const result = await setupInitialAdminApi({ email, password });
-      if (result.error || !result.user || !result.token) {
+      try {
+        const result = await setupInitialAdminApi({ email, password });
+        if (result.error || !result.user || !result.token) {
+          setError(result.error || 'Initial setup failed.');
+          return;
+        }
+        await onAuthenticated(result.user, result.token);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Initial setup failed.');
+      } finally {
         setSubmitting(false);
-        setError(result.error || 'Initial setup failed.');
-        return;
       }
-      await onAuthenticated(result.user, result.token);
-      setSubmitting(false);
       return;
     }
 
     setSubmitting(true);
-    const result = await loginApi({ email, password, twoFactorCode });
-    if (result.error || !result.user || !result.token) {
+    try {
+      const result = await loginApi({ email, password, twoFactorCode });
+      if (result.error || !result.user || !result.token) {
+        setError(result.error || 'Authentication failed.');
+        return;
+      }
+      await onAuthenticated(result.user, result.token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
       setSubmitting(false);
-      setError(result.error || 'Authentication failed.');
-      return;
     }
-    await onAuthenticated(result.user, result.token);
-    setSubmitting(false);
   };
 
   return (
@@ -112,7 +121,10 @@ export function LoginView({
                 type="email"
                 required
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmailEdited(true);
+                  setEmail(e.target.value);
+                }}
                 className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-[#0E0E10] text-stone-900 dark:text-[#F3F1EE] focus:outline-none focus:ring-2 focus:ring-[#EA4C18]/40 focus:border-[#EA4C18]"
               />
             </div>

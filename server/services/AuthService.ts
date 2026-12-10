@@ -110,7 +110,23 @@ export class AuthService extends BaseService {
     return rawToken;
   }
 
-  getAuthStatus(): AuthStatusPayload {
+  hasActiveRefreshSession(rawRefreshToken: string): boolean {
+    const token = rawRefreshToken.trim();
+    if (!token) return false;
+    const tokenHash = digestToken(token);
+    const nowIso = new Date().toISOString();
+    const row = getMap(
+      `SELECT 1 AS ok
+       FROM sessions s
+       INNER JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ? AND s.expires_at > ? AND u.status = 'Active'
+       LIMIT 1`,
+      [tokenHash, nowIso],
+    );
+    return Boolean(row);
+  }
+
+  getAuthStatus(rawRefreshToken = ''): AuthStatusPayload {
     const envPasscodeConfigured = this.getEnvPasscode().length > 0;
     const claimedRow = getMap('SELECT COUNT(*) AS cnt FROM users WHERE password_hash IS NOT NULL');
     const claimedCount = claimedRow ? rowInt(claimedRow, 'cnt') : 0;
@@ -128,6 +144,7 @@ export class AuthService extends BaseService {
       setupRequired: !envPasscodeConfigured && claimedCount === 0,
       envPasscodeConfigured,
       defaultEmail,
+      hasRefreshSession: this.hasActiveRefreshSession(rawRefreshToken),
     };
   }
 
