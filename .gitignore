@@ -14,13 +14,13 @@ frontend/node_modules/
 *.tsbuildinfo
 
 # Database (runtime data)
-db/*.sqlite
-db/*.sqlite-journal
-db/*.sqlite-wal
-db/*.sqlite-shm
-db/*.db
-db/*.db-wal
-db/*.db-shm
+backend-go/db/*.sqlite
+backend-go/db/*.sqlite-journal
+backend-go/db/*.sqlite-wal
+backend-go/db/*.sqlite-shm
+backend-go/db/*.db
+backend-go/db/*.db-wal
+backend-go/db/*.db-shm
 *.db
 *.db-wal
 *.db-shm
