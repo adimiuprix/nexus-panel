@@ -9,8 +9,6 @@ node_modules/
 # Build output
 dist/
 build/
-frontend/dist/
-frontend/node_modules/
 *.tsbuildinfo
 
 # Database (runtime data)

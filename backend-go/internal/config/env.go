@@ -49,10 +49,28 @@ func LoadDotEnv() {
 
 func GetPort() string {
 	p := strings.TrimSpace(os.Getenv("PORT"))
+	nginxPort := strings.TrimSpace(os.Getenv("NGINX_PORT"))
+	defaultAppPort := strings.TrimSpace(os.Getenv("DEFAULT_APP_PORT"))
+	// In reverse-proxy runtimes (e.g. Cloud Run / AI Studio) where nginx owns NGINX_PORT == PORT,
+	// bind DEFAULT_APP_PORT (3000) unless overridden explicitly via --port.
+	if p != "" && nginxPort != "" && p == nginxPort && defaultAppPort != "" {
+		return defaultAppPort
+	}
 	if p == "" {
+		if defaultAppPort != "" {
+			return defaultAppPort
+		}
 		return "3000"
 	}
 	return p
+}
+
+func GetHost() string {
+	h := strings.TrimSpace(os.Getenv("HOST"))
+	if h == "" {
+		return "0.0.0.0"
+	}
+	return h
 }
 
 func GetAdminPasscode() string {

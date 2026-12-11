@@ -4,12 +4,12 @@
   "version": "1.6.0",
   "type": "module",
   "scripts": {
-    "dev": "vite build frontend && (if command -v go >/dev/null 2>&1; then CGO_ENABLED=0 go -C backend-go build -o bin/nexus-server ./cmd/nexus-server; fi) && ./backend-go/bin/nexus-server",
-    "build": "vite build frontend && if command -v go >/dev/null 2>&1; then CGO_ENABLED=0 go -C backend-go build -o bin/nexus-server ./cmd/nexus-server; fi",
-    "preview": "./backend-go/bin/nexus-server",
-    "start": "./backend-go/bin/nexus-server",
-    "clean": "rm -rf dist frontend/dist backend-go/bin",
-    "lint": "tsc --noEmit -p frontend/tsconfig.json && if command -v go >/dev/null 2>&1; then go -C backend-go vet ./...; fi"
+    "dev": "vite build && (if command -v go >/dev/null 2>&1; then CGO_ENABLED=0 go -C backend-go build -o bin/nexus-server ./cmd/nexus-server; fi) && chmod +x ./backend-go/bin/nexus-server && ./backend-go/bin/nexus-server",
+    "build": "vite build && if command -v go >/dev/null 2>&1; then CGO_ENABLED=0 go -C backend-go build -o bin/nexus-server ./cmd/nexus-server; fi",
+    "preview": "chmod +x ./backend-go/bin/nexus-server && ./backend-go/bin/nexus-server",
+    "start": "chmod +x ./backend-go/bin/nexus-server && ./backend-go/bin/nexus-server",
+    "clean": "rm -rf dist",
+    "lint": "tsc --noEmit && if command -v go >/dev/null 2>&1; then go -C backend-go vet ./...; fi"
   },
   "dependencies": {
     "@fortawesome/fontawesome-svg-core": "^7.3.1",

@@ -2,7 +2,7 @@
 
 Implementasi backend **NEXUS Control Panel** sepenuhnya dalam bahasa **Go (`>= 1.22`)** dengan paritas penuh terhadap API REST & SSE, skema SQLite, otentikasi JWT/scrypt, serta seluruh integrasi Linux OS (menggantikan implementasi Express.js sebelumnya yang telah dihapus).
 
-> **Catatan Deployment / Preview**: Backend Go (`backend-go/bin/nexus-server`) sekarang menjadi server tunggal yang melayani API (`/api/*`), SSE, serta static frontend (`frontend/dist/`) pada port `3000` baik melalui `npm run dev` maupun `npm run start`.
+> **Catatan Deployment / Preview**: Backend Go (`backend-go/bin/nexus-server`) sekarang menjadi server tunggal yang melayani API (`/api/*`), SSE, serta static frontend (`dist/`) pada port `3000` baik melalui `npm run dev` maupun `npm run start`.
 
 ---
 
@@ -14,7 +14,7 @@ Implementasi backend **NEXUS Control Panel** sepenuhnya dalam bahasa **Go (`>= 1
   - Proteksi CSRF pada rute cookie (`/api/auth/refresh`, `/api/auth/logout`): mewajibkan header `X-Requested-With: XMLHttpRequest` dan kecocokan `Origin` terhadap `X-Forwarded-Host` / `Host`.
   - Pengaturan cookie `nexus_refresh` (`HttpOnly; Max-Age=604800; Path=/api/auth` dengan `Secure; SameSite=None; Partitioned` di HTTPS atau `SameSite=Lax` di HTTP).
   - Pemblokiran akses langsung ke `/db/`, `/server/`, `/backend-go/`, `.sqlite`, `.db`, dan `.sql`.
-  - Menyajikan static SPA hasil build (`dist/` atau `frontend/dist/`) sebagai fallback selain `/api/*`.
+  - Menyajikan static SPA hasil build (`dist/`) sebagai fallback selain `/api/*`.
 
 - **Autentikasi & Kriptografi (`internal/db/crypto.go`, `internal/services/auth.go`)**
   - **`scrypt`** (`N=16384, r=8, p=1, keyLen=64`) berformat `<saltHex>:<derivedHex>` — **100% kompatibel** dengan hash password yang tersimpan di `backend-go/db/nexus-panel.sqlite`.

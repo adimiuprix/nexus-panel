@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +22,10 @@ import (
 func main() {
 	config.LoadDotEnv()
 
+	portFlag := flag.String("port", "", "HTTP listen port (overrides PORT env var)")
+	hostFlag := flag.String("host", "", "HTTP listen host (overrides HOST env var)")
+	flag.Parse()
+
 	store, err := db.Open()
 	if err != nil {
 		log.Fatalf("Failed to open NEXUS SQLite database: %v", err)
@@ -31,9 +37,17 @@ func main() {
 	cp := services.NewControlPlane(store)
 	router := httpapi.NewRouter(cp)
 
-	port := config.GetPort()
+	port := strings.TrimSpace(*portFlag)
+	if port == "" {
+		port = config.GetPort()
+	}
+	host := strings.TrimSpace(*hostFlag)
+	if host == "" {
+		host = config.GetHost()
+	}
+
 	srv := &http.Server{
-		Addr:              "0.0.0.0:" + port,
+		Addr:              host + ":" + port,
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -42,7 +56,7 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
-		log.Printf("NEXUS Panel server (Go) listening on http://0.0.0.0:%s", port)
+		log.Printf("NEXUS Panel server (Go) listening on http://%s:%s", host, port)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("HTTP server error: %v", err)
 		}

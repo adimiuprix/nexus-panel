@@ -9,7 +9,7 @@ Panduan ini menjelaskan cara menginstal, mem-build, dan menjalankan **NEXUS Pane
 - **Sistem Operasi:** Linux (Ubuntu / Debian / VPS atau WSL2 Linux).
   > Catatan: Fitur sistem seperti PTY Terminal, `systemd`, UFW Firewall, Nginx, `certbot`, `cron`, serta pembacaan metrik `/proc` memerlukan lingkungan Linux. Untuk akses penuh ke kontrol layanan sistem (`ufw`, `systemctl`, `/etc/nginx`, `/etc/cron.d`), jalankan binary dengan hak akses `root` / `sudo`.
 - **Go:** versi **`1.22` atau lebih baru** (terverifikasi berjalan baik pada Go `1.22+` hingga `1.27.x`).
-- **Node.js & npm:** Node.js **`18+` / `20+`** (hanya dibutuhkan saat *build time* untuk mengompilasi frontend Vite ke `frontend/dist/`).
+- **Node.js & npm:** Node.js **`18+` / `20+`** (hanya dibutuhkan saat *build time* untuk mengompilasi frontend Vite ke `dist/`).
 - **Utilitas Linux Opsional** *(tergantung fitur panel yang ingin digunakan)*:
   - `git` (Git Deployment Engine)
   - `nginx`, `php-fpm` (Websites & PHP Runtimes)
@@ -28,9 +28,11 @@ Panduan ini menjelaskan cara menginstal, mem-build, dan menjalankan **NEXUS Pane
 │   ├── cmd/nexus-server/main.go   # Entry point HTTP server Go
 │   ├── db/nexus-panel.sqlite      # Database SQLite tunggal (otomatis dibuat saat pertama jalan)
 │   └── internal/db/schema.sql     # Skema SQLite tertanam (embedded) di binary Go
-├── frontend/
-│   ├── src/                       # Source code React + TypeScript + Tailwind
-│   └── dist/                      # Hasil build statis yang dilayani oleh server Go
+├── src/                           # Source code React + TypeScript + Tailwind
+├── dist/                          # Hasil build statis yang dilayani oleh server Go
+├── index.html                     # Entry HTML Vite
+├── vite.config.ts                 # Konfigurasi build Vite
+├── tsconfig.json                  # Konfigurasi TypeScript frontend
 ├── .env.example                   # Contoh variabel lingkungan
 └── package.json                   # Skrip build, lint, start, dan dev
 ```
@@ -92,7 +94,7 @@ Jalankan satu perintah berikut dari root proyek:
 npm run build
 ```
 Perintah tersebut akan otomatis menjalankan:
-1. `vite build frontend` → menghasilkan bundle statis di `frontend/dist/`.
+1. `vite build` → menghasilkan bundle statis di `dist/`.
 2. `CGO_ENABLED=0 go -C backend-go build -o bin/nexus-server ./cmd/nexus-server` → menghasilkan binary tunggal statis di `backend-go/bin/nexus-server`.
 
 ---
@@ -119,7 +121,7 @@ Atau jika dijalankan dari dalam folder `backend-go/`:
 cd backend-go
 ./bin/nexus-server
 ```
-*(Server otomatis membaca `.env` di direktori saat ini atau parent directory, serta mencari `frontend/dist/` dan `db/nexus-panel.sqlite` secara otomatis.)*
+*(Server otomatis membaca `.env` di direktori saat ini atau parent directory, serta mencari `dist/` dan `backend-go/db/nexus-panel.sqlite` secara otomatis.)*
 
 Jika perlu akses penuh ke sistem Linux lokal (UFW, systemd, `/etc/nginx`, `/etc/cron.d`, PTY root):
 ```bash
@@ -142,11 +144,11 @@ sudo ./backend-go/bin/nexus-server
 
 | Perintah | Fungsi |
 |---|---|
-| `npm run build` | Build frontend (`frontend/dist/`) + binary Go (`backend-go/bin/nexus-server`) |
+| `npm run build` | Build frontend (`dist/`) + binary Go (`backend-go/bin/nexus-server`) |
 | `npm run start` | Menjalankan `./backend-go/bin/nexus-server` di port `3000` |
 | `npm run dev` | Build ulang frontend + binary Go lalu langsung menjalankan server |
 | `npm run lint` | Cek TypeScript frontend (`tsc --noEmit`) + `go vet ./...` |
-| `npm run clean` | Menghapus hasil build (`dist/`, `frontend/dist/`, `backend-go/bin/`) |
+| `npm run clean` | Menghapus hasil build (`dist/`) |
 | `go -C backend-go test -v ./...` | Menjalankan seluruh unit test backend Go |
 
 ---
@@ -184,6 +186,6 @@ sudo systemctl status nexus-panel
 ## 8. Troubleshooting Singkat
 
 - **Port `3000` sudah terpakai:** Ubah `PORT=8080` (atau port lain) di `.env`, lalu jalankan ulang `./backend-go/bin/nexus-server`.
-- **`Frontend bundle not built` saat membuka browser:** Pastikan Anda sudah menjalankan `npm run build` sebelum menjalankan binary Go, sehingga folder `frontend/dist/index.html` tersedia.
+- **`Frontend bundle not built` saat membuka browser:** Pastikan Anda sudah menjalankan `npm run build` sebelum menjalankan binary Go, sehingga folder `dist/index.html` tersedia.
 - **Permission denied saat mengontrol Nginx / UFW / systemd / cron:** Jalankan binary dengan `sudo ./backend-go/bin/nexus-server`.
 - **Reset database ke kondisi awal:** Hentikan server, hapus file `backend-go/db/nexus-panel.sqlite`, lalu jalankan ulang server — SQLite akan dibuat ulang otomatis dari skema tertanam.
