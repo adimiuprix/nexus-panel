@@ -1,6 +1,6 @@
 # Panduan Instalasi Lokal — NEXUS Panel
 
-Panduan ini menjelaskan cara menginstal, mem-build, dan menjalankan **NEXUS Panel** secara lokal menggunakan **frontend React (Vite)** dan **backend Go (`nexus-server`)** dengan database **SQLite** tunggal di `backend-go/db/nexus-panel.sqlite`.
+Panduan ini menjelaskan cara menginstal, mem-build, dan menjalankan **NEXUS Panel** secara lokal menggunakan **frontend React (Vite)** dan **backend Go (`nexus-server`)** dengan database **SQLite** tunggal di `nodus-panel/db/nexus-panel.sqlite`.
 
 ---
 
@@ -23,7 +23,7 @@ Panduan ini menjelaskan cara menginstal, mem-build, dan menjalankan **NEXUS Pane
 
 ```text
 .
-├── backend-go/
+├── nodus-panel/
 │   ├── bin/nexus-server           # Hasil compile binary server Go
 │   ├── cmd/nexus-server/main.go   # Entry point HTTP server Go
 │   ├── db/nexus-panel.sqlite      # Database SQLite tunggal (otomatis dibuat saat pertama jalan)
@@ -53,12 +53,12 @@ npm install
 
 ### Langkah 3: Siapkan dependensi Backend (Go)
 ```bash
-go -C backend-go mod download
+go -C nodus-panel mod download
 ```
 *(Opsional)* Jalankan unit test dan static check Go untuk memastikan lingkungan siap:
 ```bash
-go -C backend-go test ./...
-go -C backend-go vet ./...
+go -C nodus-panel test ./...
+go -C nodus-panel vet ./...
 ```
 
 ### Langkah 4: Konfigurasi Environment (`.env`)
@@ -76,7 +76,7 @@ PORT=3000
 # Sangat disarankan diisi string acak panjang agar sesi login tetap valid saat server restart.
 NEXUS_JWT_SECRET=ganti-dengan-secret-acak-minimal-32-karakter
 
-# Opsional: Path custom untuk file SQLite (default otomatis ke backend-go/db/nexus-panel.sqlite)
+# Opsional: Path custom untuk file SQLite (default otomatis ke nodus-panel/db/nexus-panel.sqlite)
 NEXUS_DB_PATH=
 
 # Opsional: Passcode admin tetap via environment (jika diisi, initial setup UI akan dinonaktifkan)
@@ -95,7 +95,7 @@ npm run build
 ```
 Perintah tersebut akan otomatis menjalankan:
 1. `vite build` → menghasilkan bundle statis di `dist/`.
-2. `CGO_ENABLED=0 go -C backend-go build -o bin/nexus-server ./cmd/nexus-server` → menghasilkan binary tunggal statis di `backend-go/bin/nexus-server`.
+2. `CGO_ENABLED=0 go -C nodus-panel build -o bin/nexus-server ./cmd/nexus-server` → menghasilkan binary tunggal statis di `nodus-panel/bin/nexus-server`.
 
 ---
 
@@ -114,18 +114,18 @@ npm run dev
 ### Cara B: Menjalankan binary Go secara langsung (tanpa Node.js)
 Setelah `npm run build` selesai, aplikasi tidak lagi bergantung pada Node.js saat runtime. Anda bisa langsung menjalankan binary-nya:
 ```bash
-./backend-go/bin/nexus-server
+./nodus-panel/bin/nexus-server
 ```
-Atau jika dijalankan dari dalam folder `backend-go/`:
+Atau jika dijalankan dari dalam folder `nodus-panel/`:
 ```bash
-cd backend-go
+cd nodus-panel
 ./bin/nexus-server
 ```
-*(Server otomatis membaca `.env` di direktori saat ini atau parent directory, serta mencari `dist/` dan `backend-go/db/nexus-panel.sqlite` secara otomatis.)*
+*(Server otomatis membaca `.env` di direktori saat ini atau parent directory, serta mencari `dist/` dan `nodus-panel/db/nexus-panel.sqlite` secara otomatis.)*
 
 Jika perlu akses penuh ke sistem Linux lokal (UFW, systemd, `/etc/nginx`, `/etc/cron.d`, PTY root):
 ```bash
-sudo ./backend-go/bin/nexus-server
+sudo ./nodus-panel/bin/nexus-server
 ```
 
 ---
@@ -144,12 +144,12 @@ sudo ./backend-go/bin/nexus-server
 
 | Perintah | Fungsi |
 |---|---|
-| `npm run build` | Build frontend (`dist/`) + binary Go (`backend-go/bin/nexus-server`) |
-| `npm run start` | Menjalankan `./backend-go/bin/nexus-server` di port `3000` |
+| `npm run build` | Build frontend (`dist/`) + binary Go (`nodus-panel/bin/nexus-server`) |
+| `npm run start` | Menjalankan `./nodus-panel/bin/nexus-server` di port `3000` |
 | `npm run dev` | Build ulang frontend + binary Go lalu langsung menjalankan server |
 | `npm run lint` | Cek TypeScript frontend (`tsc --noEmit`) + `go vet ./...` |
 | `npm run clean` | Menghapus hasil build (`dist/`) |
-| `go -C backend-go test -v ./...` | Menjalankan seluruh unit test backend Go |
+| `go -C nodus-panel test -v ./...` | Menjalankan seluruh unit test backend Go |
 
 ---
 
@@ -165,7 +165,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/path/ke/nexus-panel
-ExecStart=/path/ke/nexus-panel/backend-go/bin/nexus-server
+ExecStart=/path/ke/nexus-panel/nodus-panel/bin/nexus-server
 Restart=always
 RestartSec=3
 Environment=PORT=3000
@@ -185,7 +185,7 @@ sudo systemctl status nexus-panel
 
 ## 8. Troubleshooting Singkat
 
-- **Port `3000` sudah terpakai:** Ubah `PORT=8080` (atau port lain) di `.env`, lalu jalankan ulang `./backend-go/bin/nexus-server`.
+- **Port `3000` sudah terpakai:** Ubah `PORT=8080` (atau port lain) di `.env`, lalu jalankan ulang `./nodus-panel/bin/nexus-server`.
 - **`Frontend bundle not built` saat membuka browser:** Pastikan Anda sudah menjalankan `npm run build` sebelum menjalankan binary Go, sehingga folder `dist/index.html` tersedia.
-- **Permission denied saat mengontrol Nginx / UFW / systemd / cron:** Jalankan binary dengan `sudo ./backend-go/bin/nexus-server`.
-- **Reset database ke kondisi awal:** Hentikan server, hapus file `backend-go/db/nexus-panel.sqlite`, lalu jalankan ulang server — SQLite akan dibuat ulang otomatis dari skema tertanam.
+- **Permission denied saat mengontrol Nginx / UFW / systemd / cron:** Jalankan binary dengan `sudo ./nodus-panel/bin/nexus-server`.
+- **Reset database ke kondisi awal:** Hentikan server, hapus file `nodus-panel/db/nexus-panel.sqlite`, lalu jalankan ulang server — SQLite akan dibuat ulang otomatis dari skema tertanam.

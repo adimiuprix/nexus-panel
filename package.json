@@ -4,12 +4,12 @@
   "version": "1.6.0",
   "type": "module",
   "scripts": {
-    "dev": "vite build && (if command -v go >/dev/null 2>&1; then CGO_ENABLED=0 go -C backend-go build -o bin/nexus-server ./cmd/nexus-server; fi) && chmod +x ./backend-go/bin/nexus-server && ./backend-go/bin/nexus-server",
-    "build": "vite build && if command -v go >/dev/null 2>&1; then CGO_ENABLED=0 go -C backend-go build -o bin/nexus-server ./cmd/nexus-server; fi",
-    "preview": "chmod +x ./backend-go/bin/nexus-server && ./backend-go/bin/nexus-server",
-    "start": "chmod +x ./backend-go/bin/nexus-server && ./backend-go/bin/nexus-server",
+    "dev": "vite build && (if command -v go >/dev/null 2>&1; then CGO_ENABLED=0 go -C nodus-panel build -o bin/nexus-server ./cmd/nexus-server; fi) && chmod +x ./nodus-panel/bin/nexus-server && ./nodus-panel/bin/nexus-server",
+    "build": "vite build && if command -v go >/dev/null 2>&1; then CGO_ENABLED=0 go -C nodus-panel build -o bin/nexus-server ./cmd/nexus-server; fi",
+    "preview": "chmod +x ./nodus-panel/bin/nexus-server && ./nodus-panel/bin/nexus-server",
+    "start": "chmod +x ./nodus-panel/bin/nexus-server && ./nodus-panel/bin/nexus-server",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit && if command -v go >/dev/null 2>&1; then go -C backend-go vet ./...; fi"
+    "lint": "tsc --noEmit && if command -v go >/dev/null 2>&1; then go -C nodus-panel vet ./...; fi"
   },
   "dependencies": {
     "@fortawesome/fontawesome-svg-core": "^7.3.1",

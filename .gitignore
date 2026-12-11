@@ -12,13 +12,13 @@ build/
 *.tsbuildinfo
 
 # Database (runtime data)
-backend-go/db/*.sqlite
-backend-go/db/*.sqlite-journal
-backend-go/db/*.sqlite-wal
-backend-go/db/*.sqlite-shm
-backend-go/db/*.db
-backend-go/db/*.db-wal
-backend-go/db/*.db-shm
+nodus-panel/db/*.sqlite
+nodus-panel/db/*.sqlite-journal
+nodus-panel/db/*.sqlite-wal
+nodus-panel/db/*.sqlite-shm
+nodus-panel/db/*.db
+nodus-panel/db/*.db-wal
+nodus-panel/db/*.db-shm
 *.db
 *.db-wal
 *.db-shm
